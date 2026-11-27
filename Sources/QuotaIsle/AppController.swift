@@ -6,6 +6,7 @@ final class NotchWindow: NSWindow {
     override var canBecomeMain: Bool { false }
 }
 
+@MainActor
 final class AppController: NSObject, NSApplicationDelegate {
     private var menuBar: MenuBarController?
     private var pendingOpen = false
@@ -86,7 +87,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private func startRefreshTimer() {
         refreshTimer?.invalidate()
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) {
-            [weak self] _ in self?.refresh(force: false)
+            [weak self] _ in Task { @MainActor in self?.refresh(force: false) }
         }
     }
 
@@ -295,9 +296,11 @@ final class AppController: NSObject, NSApplicationDelegate {
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 panelWindow.animator().setFrame(target, display: true)
             }, completionHandler: { [weak self] in
-                guard let self = self, self.isOpen, gen == self.animationGeneration else { return }
-                self.debugLog("OPENED actualFrame=\(self.panelWindow.frame) topY=\(self.panelWindow.frame.maxY)")
-                self.startPolling()   // 展开完成后启动兜底轮询
+                Task { @MainActor in
+                    guard let self = self, self.isOpen, gen == self.animationGeneration else { return }
+                    self.debugLog("OPENED actualFrame=\(self.panelWindow.frame) topY=\(self.panelWindow.frame.maxY)")
+                    self.startPolling()   // 展开完成后启动兜底轮询
+                }
             })
         }
     }
@@ -365,8 +368,10 @@ final class AppController: NSObject, NSApplicationDelegate {
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
                 panelWindow.animator().setFrame(hidden, display: true)
             }, completionHandler: { [weak self] in
-                guard let self = self, !self.isOpen, gen == self.animationGeneration else { return }
-                self.panelWindow.orderOut(nil)
+                Task { @MainActor in
+                    guard let self = self, !self.isOpen, gen == self.animationGeneration else { return }
+                    self.panelWindow.orderOut(nil)
+                }
             })
         }
     }
@@ -483,8 +488,10 @@ final class AppController: NSObject, NSApplicationDelegate {
         pollTimer?.invalidate()
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) {
             [weak self] _ in
-            guard let self = self, self.isOpen else { return }
-            if !self.isCursorInActiveArea() { self.closePanel() }
+            Task { @MainActor in
+                guard let self = self, self.isOpen else { return }
+                if !self.isCursorInActiveArea() { self.closePanel() }
+            }
         }
     }
     private func stopPolling() {

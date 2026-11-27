@@ -59,12 +59,12 @@ enum QuotaFetcher {
             .appendingPathComponent("probe/quota_probe.py").path
     }
 
-    static func fetch(completion: @escaping ([QuotaService]) -> Void) {
+    static func fetch(completion: @escaping @MainActor ([QuotaService]) -> Void) {
         fetch(force: false, completion: completion)
     }
 
     /// force=true 时(如展开面板),让 probe 跳过 Claude 的缓存,取实时数据
-    static func fetch(force: Bool, completion: @escaping ([QuotaService]) -> Void) {
+    static func fetch(force: Bool, completion: @escaping @MainActor ([QuotaService]) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let result = runProbe(force: force)
             DispatchQueue.main.async { completion(result) }
