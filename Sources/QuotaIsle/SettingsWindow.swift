@@ -208,8 +208,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
         // ── 触发方式行 ──
         let triggerRow = makeRow(y: pad)
-        let triggerMain = rowMainLabel("额外触发区")
-        let triggerHint = rowHintLabel("菜单栏始终可用")
+        let triggerMain = rowMainLabel("悬停位置")
+        let triggerHint = rowHintLabel("移入后展开额度面板")
         let modeSwitch = TriggerModeSwitch(frame: NSRect(x: 0, y: 0, width: 220, height: 28))
         modeSwitch.setMode(QuotaDisplayPreferences.triggerMode, animated: false)
         modeSwitch.onChange = { QuotaDisplayPreferences.triggerMode = $0 }
@@ -510,9 +510,9 @@ final class TriggerModeSwitch: NSView {
     override var mouseDownCanMoveWindow: Bool { false }
 
     var onChange: ((QuotaTriggerMode) -> Void)?
-    private(set) var mode: QuotaTriggerMode = .menuBar
+    private(set) var mode: QuotaTriggerMode = .notch
 
-    private let modes: [QuotaTriggerMode] = [.menuBar, .notch, .topLeftCorner, .topRightCorner]
+    private let modes = QuotaTriggerMode.allCases
 
     private let trackLayer = CALayer()
     private let thumb = CAGradientLayer()

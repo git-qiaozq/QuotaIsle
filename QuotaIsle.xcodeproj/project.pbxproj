@@ -38,13 +38,13 @@
 			21EB1C7D22AC595A151D0FBC = {
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
-			path = Sources/QuotaIsle/MenuBarController.swift;
+			path = LiveActivity/ActivityWindowController.swift;
 			sourceTree = SOURCE_ROOT;
 		};
 			95D57E3295B83E38D8C6D4E8 = {
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
-			path = Sources/QuotaIsle/MenuDashboard.swift;
+			path = LiveActivity/ActivityDashboard.swift;
 			sourceTree = SOURCE_ROOT;
 		};
 			563ABF76EEEFF7A9473EA387 = {

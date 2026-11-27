@@ -7,12 +7,12 @@ final class QuotaActivityController {
     static let shared = QuotaActivityController()
     private typealias Session = Activity<QuotaActivityAttributes>
     private var current: Session?
-    private weak var store: MenuQuotaStore?
+    private weak var store: ActivityQuotaStore?
     private var observation: Task<Void, Never>?
     private var expiry: Timer?
     private var updates: Task<Void, Never>?
 
-    func restore(store: MenuQuotaStore) {
+    func restore(store: ActivityQuotaStore) {
         self.store = store
         let sessions = Session.activities
         if let session = sessions.first(where: { $0.attributes.endsAt > Date() && ($0.activityState == .active || $0.activityState == .stale) }) {
@@ -23,7 +23,7 @@ final class QuotaActivityController {
         }
     }
 
-    func start(row: PlatformRow, reading: QuotaReading, store: MenuQuotaStore) {
+    func start(row: PlatformRow, reading: QuotaReading, store: ActivityQuotaStore) {
         self.store = store
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
             store.activityMessage = "请在系统设置中允许 QuotaIsle 显示实时活动。"
@@ -53,7 +53,7 @@ final class QuotaActivityController {
         }
     }
 
-    func update(from store: MenuQuotaStore) {
+    func update(from store: ActivityQuotaStore) {
         guard let session = current else { return }
         let attributes = session.attributes
         guard Date() < attributes.endsAt else { stop(); return }

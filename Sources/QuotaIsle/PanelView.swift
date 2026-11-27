@@ -2,6 +2,10 @@ import AppKit
 
 // 下拉面板的内容视图：标题 + 三张服务卡片
 final class PanelView: NSView {
+    #if QUOTA_LIVE_ACTIVITIES
+    var openActivityDetails: (() -> Void)?
+    @objc private func showActivityDetails() { openActivityDetails?() }
+    #endif
     private let stack = NSStackView()
     private var onClickURL: ((String) -> Void)?
     // 顶部留给刘海融合的空白高度;角落触发模式下为 0
@@ -46,6 +50,11 @@ final class PanelView: NSView {
         title.font = .systemFont(ofSize: 13, weight: .semibold)
         title.textColor = .secondaryLabelColor
         stack.addArrangedSubview(title)
+        #if QUOTA_LIVE_ACTIVITIES
+        if openActivityDetails != nil {
+            stack.addArrangedSubview(NSButton(title: "实时活动", target: self, action: #selector(showActivityDetails)))
+        }
+        #endif
 
         if services.isEmpty {
             let err = NSTextField(labelWithString: emptyMessage)

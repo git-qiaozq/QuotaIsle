@@ -8,8 +8,10 @@ final class NotchWindow: NSWindow {
 
 @MainActor
 final class AppController: NSObject, NSApplicationDelegate {
-    private var menuBar: MenuBarController?
+    #if QUOTA_LIVE_ACTIVITIES
+    private var activityWindow: ActivityWindowController?
     private var pendingOpen = false
+    #endif
     private var hotZone: NotchWindow!
     private var panelWindow: NotchWindow!
     private var panelView: PanelView!
@@ -55,13 +57,15 @@ final class AppController: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         // 开机自启:按持久化意图纠正系统注册状态(用户在系统设置里改过时恢复)
         debugLog("LAUNCHATLOGIN \(LaunchAtLogin.reapplyIfNeeded())")
-        let menu = MenuBarController()
-        menu.configure { [weak self] in self?.refresh(force: true) }
-        menuBar = menu
+        #if QUOTA_LIVE_ACTIVITIES
+        if #available(macOS 27.3, *) {
+            activityWindow = ActivityWindowController { [weak self] in self?.refresh(force: true) }
+            if pendingOpen { pendingOpen = false; activityWindow?.show() }
+        }
+        #endif
         triggerModeChanged()
         NotificationCenter.default.addObserver(self, selector: #selector(triggerModeChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
-        if pendingOpen { pendingOpen = false; menu.show() }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(cardVisibilityChanged),
@@ -79,10 +83,13 @@ final class AppController: NSObject, NSApplicationDelegate {
         setupActivityGates()
     }
 
+    #if QUOTA_LIVE_ACTIVITIES
     func application(_ application: NSApplication, open urls: [URL]) {
+        guard #available(macOS 27.3, *) else { return }
         guard urls.contains(where: { $0.scheme == "quotaisle" && $0.host == "quotas" }) else { return }
-        if let menuBar { menuBar.show() } else { pendingOpen = true }
+        if let activityWindow { activityWindow.show() } else { pendingOpen = true }
     }
+    #endif
 
     private func startRefreshTimer() {
         refreshTimer?.invalidate()
@@ -145,7 +152,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     #if QUOTA_LIVE_ACTIVITIES
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if #available(macOS 27.3, *), menuBar?.store.activityID != nil {
+        if #available(macOS 27.3, *), activityWindow?.store.activityID != nil {
             Task { @MainActor in
                 await QuotaActivityController.shared.finishForQuit()
                 sender.reply(toApplicationShouldTerminate: true)
@@ -170,7 +177,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
     private var cornerMode: PanelCorner? {
         switch QuotaDisplayPreferences.triggerMode {
-        case .menuBar, .notch: return nil
+        case .notch: return nil
         case .topLeftCorner: return .left
         case .topRightCorner: return .right
         }
@@ -179,7 +186,6 @@ final class AppController: NSObject, NSApplicationDelegate {
     private func hotZoneRect(for screen: NSScreen) -> NSRect {
         let sf = screen.frame
         switch QuotaDisplayPreferences.triggerMode {
-        case .menuBar: return .zero
         case .notch:
             let g = notchGeom(screen)
             let belowExtra: CGFloat = 10
@@ -247,6 +253,9 @@ final class AppController: NSObject, NSApplicationDelegate {
             onClickURL: { [weak self] url in self?.openURL(url) },
             notchInset: g.height
         )
+        #if QUOTA_LIVE_ACTIVITIES
+        if let activityWindow { panelView.openActivityDetails = { [weak activityWindow] in activityWindow?.show() } }
+        #endif
         let container = HoverView(frame: NSRect(x: 0, y: 0, width: panelWidth, height: 400))
         // 容器透明,完全由 PanelView 负责形状和颜色(避免容器白底露出边框线)
         container.wantsLayer = true
@@ -518,16 +527,18 @@ final class AppController: NSObject, NSApplicationDelegate {
     private func refresh(force: Bool = false) {
         guard !isRefreshing, !isPaused else { return }
         isRefreshing = true
-        menuBar?.store.refreshing = true
+        #if QUOTA_LIVE_ACTIVITIES
+        activityWindow?.store.refreshing = true
+        #endif
         QuotaFetcher.fetch(force: force) { [weak self] svcs in
             guard let self = self else { return }
             self.isRefreshing = false
-            if let store = self.menuBar?.store {
+            #if QUOTA_LIVE_ACTIVITIES
+            if #available(macOS 27.3, *), let store = self.activityWindow?.store {
                 store.apply(svcs)
-                #if QUOTA_LIVE_ACTIVITIES
-                if #available(macOS 27.3, *) { QuotaActivityController.shared.update(from: store) }
-                #endif
+                QuotaActivityController.shared.update(from: store)
             }
+            #endif
             self.services = svcs
             self.lastUpdate = Date()
             if self.isOpen { self.renderPanel(updateFrame: true) }
@@ -535,7 +546,9 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     @objc private func cardVisibilityChanged() {
-        menuBar?.store.reorder()
+        #if QUOTA_LIVE_ACTIVITIES
+        activityWindow?.store.reorder()
+        #endif
         guard isOpen else { return }
         renderPanel(updateFrame: true)
     }
@@ -545,7 +558,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         if isOpen { closePanel() }
         hotZone?.orderOut(nil)
         hotZone = nil
-        guard QuotaDisplayPreferences.triggerMode != .menuBar, let screen = NSScreen.main else { return }
+        guard let screen = NSScreen.main else { return }
         if panelWindow == nil { setupPanel(screen: screen) }
         setupHotZone(screen: screen)
     }

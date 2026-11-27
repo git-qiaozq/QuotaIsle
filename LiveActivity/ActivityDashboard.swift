@@ -33,7 +33,7 @@ struct QuotaReading: Identifiable {
     var legacyReset: String? = nil
 }
 
-final class MenuQuotaStore: ObservableObject {
+final class ActivityQuotaStore: ObservableObject {
     @Published var rows: [PlatformRow] = QuotaDisplayPreferences.orderedCards.map { PlatformRow(id: $0.id, name: $0.name) }
     @Published var refreshing = false
     @Published var activityID: String?
@@ -64,8 +64,8 @@ final class MenuQuotaStore: ObservableObject {
     }
 }
 
-struct MenuDashboard: View {
-    @ObservedObject var store: MenuQuotaStore
+struct ActivityDashboard: View {
+    @ObservedObject var store: ActivityQuotaStore
     let refresh: () -> Void
     let settings: () -> Void
     let follow: ((PlatformRow, QuotaReading) -> Void)?

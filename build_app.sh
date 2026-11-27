@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the menu bar app with the installed Command Line Tools.
+# Build the hover panel app with the installed Command Line Tools.
 set -euo pipefail
 cd "$(dirname "$0")"
 dest=${1:-"$HOME/Applications"}
@@ -13,6 +13,8 @@ bundle="$stage/QuotaIsle.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 install -m 755 "$bin/QuotaIsle" "$bundle/Contents/MacOS/QuotaIsle"
 cp Packaging/Info.plist "$bundle/Contents/Info.plist"
+plutil -remove CFBundleURLTypes "$bundle/Contents/Info.plist"
+plutil -remove NSSupportsLiveActivities "$bundle/Contents/Info.plist"
 cp AppIcon.icns probe/quota_probe.py "$bundle/Contents/Resources/"
 plutil -lint "$bundle/Contents/Info.plist"
 codesign --force --sign - "$bundle"
