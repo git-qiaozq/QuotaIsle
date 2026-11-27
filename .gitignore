@@ -1,7 +1,8 @@
 # Swift 构建产物
 .build/
 .swiftpm/
-*.xcodeproj
+xcuserdata/
+*.xcuserstate
 DerivedData/
 
 # Python 虚拟环境

@@ -1,144 +1,49 @@
-# NotchQuota
+# QuotaIsle（额度岛）
 
-在 MacBook 刘海处实时查看 **Codex / Claude / Z.AI / Kimi / DeepSeek / OpenCode Go / Cursor** 的套餐用量与账户余额。
+点击 Mac 菜单栏的仪表图标，就能查看七个平台的用量、余额和重置时间。未配置的平台会显示原因；某个平台暂时不可用时，面板会标出错误和本次运行中上次成功采集的时间。齿轮打开设置，支持开机启动、平台排序，以及旧款 Mac 的可选刘海或屏幕角落悬停。菜单栏始终显示全部平台。
 
-鼠标划过刘海 → 面板像 Dynamic Island 一样从刘海胀开包裹刘海，展示各家用量；鼠标移开即收回。
+## 安装菜单栏版
 
-## 能力
+支持 macOS 13 或以上版本。源码构建需要 Swift 5.9 或以上版本、Xcode Command Line Tools 和 Python 3。打开终端执行下面的命令。
 
-| 平台 | 数据 | 数据源 |
-|------|------|--------|
-| **Codex** | 5h + 周窗口 已用百分比、重置倒计时 | `chatgpt.com/backend-api/wham/usage` 实时 API |
-| **Claude** | 5h + 周窗口 已用百分比、重置倒计时 | 最小请求 + 响应 header 的 `ratelimit-unified` 字段 |
-| **Z.AI** | 5h + 周窗口 已用百分比、重置倒计时 | `open.bigmodel.cn/api/monitor/usage/quota/limit` 实时 API |
-| **DeepSeek** | 账户余额(充值/赠送构成) | `api.deepseek.com/user/balance` 实时 API |
-| **OpenCode Go** | 5h/周/月 用量百分比 + 重置倒计时 | 网页抓取 `opencode.ai/workspace/{id}/go` |
-| **Cursor** | Cursor Models / Other Models + 按需消费 | `DashboardService/GetCurrentPeriodUsage` 实时 API |
+~~~sh
+git clone https://github.com/git-qiaozq/QuotaIsle.git
+cd QuotaIsle
+./build_app.sh
+open ~/Applications/QuotaIsle.app
+~~~
 
-- 各平台数据每 60 秒自动刷新；展开面板时按需强制刷新
-- 点击卡片跳转到对应平台的用量详情页
-- 完整生命周期：应用图标、设置窗口、开机自启开关、完全退出
+脚本将签名的本机开发版本安装到用户的 Applications 目录，并将 Python 采集器打包进应用。也可以用脚本的第一个参数指定输出目录。登录项、配置和钥匙串沿用 NotchQuota 的标识，可以从原项目迁移。安装时请只运行一个版本。
 
-## 它怎么工作
+## 平台配置
 
-```
-quota_probe.py (Python)                    Sources/NotchQuota (Swift/AppKit)
-┌──────────────────────────────────┐       ┌─────────────────────────────────┐
-│ 各家数据采集器(统一 JSON)          │       │  QuotaFetcher 启动子进程         │
-│ · Codex      wham/usage API       │       │    ↓ stdout JSON                │
-│ · Claude     haiku 最小请求+header │──────▶│  PanelView 渲染卡片              │
-│ · Z.AI       quota/limit API      │       │  AppController 刘海热区/动画/    │
-│ · DeepSeek   user/balance API     │       │    轮询兜底/活跃门控/生命周期     │
-│                                  │       │  SettingsWindow 设置窗口         │
-└──────────────────────────────────┘       └─────────────────────────────────┘
-```
+| 平台 | 额度或余额 | 账户来源 |
+| --- | --- | --- |
+| Codex | 服务端返回的 5 小时或周窗口 | 本机 Codex CLI 登录 |
+| Claude | 5 小时、周额度 | 本机 Claude Code 登录，读取用量接口 |
+| Z.AI | 5 小时、周额度 | ZAI_API_KEY |
+| Kimi | 5 小时、周额度 | KIMI_API_KEY |
+| DeepSeek | 余额、充值余额、赠送余额 | DEEPSEEK_API_KEY |
+| OpenCode Go | 5 小时、周和月额度 | 工作区 ID 和登录 Cookie |
+| Cursor | Cursor 模型、其他模型、按需消费 | 本机 Cursor 登录 |
 
-数据采集逻辑独立于 UI，可单独运行：
+三个 API Key 可放在 ~/.config/notchquota/keys.env，每行一个 KEY=VALUE，或使用原钥匙串服务 NotchQuota/zai、NotchQuota/kimi、NotchQuota/deepseek。OpenCode Go 从 ~/.config/notchquota/opencode_go.json 读取 workspaceId 和 authCookie。应用在本机查询各平台，每分钟安排采集，按平台缓存并在锁屏或睡眠时暂停。点击菜单栏读取已有快照，面板刷新按钮可以主动更新。Claude 的采集只读取用量。
 
-```bash
-python3 probe/quota_probe.py     # 直接打印统一 JSON
-```
+## 原生实时活动
 
-## 依赖
+在具备 macOS 27.3 SDK 的 Xcode 中打开 QuotaIsle.xcodeproj，选择 QuotaIsle scheme，为主应用与 QuotaIsleActivity 扩展选择同一签名团队，然后构建运行。菜单栏脚本提供轻量版本，Xcode 工程同时构建并嵌入 WidgetKit 扩展。
 
-- macOS 13.0+（带刘海的 MacBook）
-- Swift 6.x（系统自带，或 Xcode Command Line Tools）
-- Python 3
-- 已登录配置：
-  - Codex：`~/.codex/auth.json`（Codex CLI 登录后自动生成）
-  - Claude：keychain `Claude Code-credentials`（Claude Code 登录后写入）
-  - Z.AI / Kimi / DeepSeek：key 统一由 NotchQuota 自己保管，**不依赖任何 agent 工具的配置**。
-    写在 `~/.config/notchquota/keys.env`（每行一个 `KEY=VALUE`）：
-    `ZAI_API_KEY` / `KIMI_API_KEY` / `DEEPSEEK_API_KEY`；
-    或存入 Keychain，优先级更高（`security add-generic-password -s NotchQuota/<zai|kimi|deepseek> -a "$USER" -w <key>`）。
-    Z.AI 中国站(bigmodel.cn)与全球站(api.z.ai)的 key 都支持，probe 自动适配
+在 macOS 27.3 或以上系统上，从完整面板点击某项指标旁的图钉开始关注。支持百分比、账户余额和文本用量。紧凑视图显示平台与余量，展开可看重置倒计时或返回全部额度。一次关注一个窗口，用户可主动结束；到达窗口结束时间或会话上限后自动结束。实时活动的展示位置与权限由 macOS 管理。系统低于 27.3 时使用菜单栏。
 
-## 构建
+[Apple 的 Mac 实时活动开发示例](https://developer.apple.com/videos/play/tech-talks/111467/)
 
-```bash
-cd NotchQuota
-bash build_app.sh        # 编译 + 打包到 ~/Applications/NotchQuota.app
-open ~/Applications/NotchQuota.app
-```
+## 开发验证
 
-图标由 `scripts/make_icon.swift` 程序化绘制（暗色 squircle + 刘海 + 三条绿色用量条）。
+~~~sh
+swift build -c release
+python3 -B -m unittest discover -s probe
+~~~
 
-## 使用
+GitHub Actions 的 **Build native Live Activity** 支持手动触发，用包含 macOS 27.3 SDK 的托管 Mac 检查主程序、扩展及应用包结构。
 
-- **划过刘海** → 弹出用量面板，移开即收（触控板惯性下不抖动）
-- **划入屏幕右上角** → 类触发角弹出（设置窗口里可切换触发方式）
-- **点击 app 图标**（运行中）→ 打开设置窗口
-- 设置窗口：开机自启拨片开关 / 触发方式（刘海悬停 / 右上角触发）/ 完全退出
-- **关闭设置窗口**不会退出 app，刘海功能继续可用
-
-## 管理
-
-```bash
-# 重启（改完代码后）
-pkill -f NotchQuota.app; bash ~/NotchQuota/build_app.sh; open ~/Applications/NotchQuota.app
-
-# 关闭
-pkill -f NotchQuota.app
-
-# 单独看数据（不开 app）
-python3 ~/NotchQuota/probe/quota_probe.py
-```
-
-## 项目结构
-
-```
-NotchQuota/
-├── Package.swift
-├── build_app.sh                 # 一键编译打包脚本(含图标生成)
-├── probe/
-│   ├── quota_probe.py           # 数据层:统一 JSON 采集 + 各家防护逻辑
-│   └── requirements.txt
-├── scripts/
-│   └── make_icon.swift          # 图标生成器
-└── Sources/NotchQuota/
-    ├── main.swift               # 入口
-    ├── QuotaModel.swift         # 数据模型 + 子进程调用(force 刷新 + 补全 PATH)
-    ├── PanelView.swift          # 下拉面板视图(进度条/卡片)
-    ├── AppController.swift      # 刘海热区/动画/轮询兜底/活跃门控/生命周期
-    └── SettingsWindow.swift     # 深色设置窗口
-```
-
-## 实现要点
-
-### 刘海交互
-- **刘海贴合**：动态读取 `NSScreen.auxiliaryTopLeftArea/RightArea` 获取真实刘海几何，面板顶部顶到屏幕顶端包裹刘海；顶部超出屏幕顶 2pt 消除白线
-- **触控板防抖**：收起判断不依赖单一 tracking area 事件，而是每次 `NSEvent.mouseLocation` 实测光标位置 + 0.15s 轮询兜底，避免惯性划过时反复弹出收回、长时间停留后事件丢失
-
-### 各家差异化的风险防护
-各平台的风险性质不同，防护策略各自精准：
-
-| 平台 | 真实风险 | 防护 |
-|------|---------|------|
-| **Codex** | 节点 IP 信誉差 → Cloudflare soft block（连接建立但不返回数据 → 超时）| **失败退避**：连续失败 2 次后 5 分钟才试一次（不每分钟撞墙），成功立刻恢复；+ 5 分钟轻缓存 |
-| **Claude** | 高频 + 跨国漂移 → 触发 Anthropic 风控 → **封号** | **降频**（15 分钟缓存）+ **活跃门控**（睡眠/锁屏暂停）+ **出口漂移检测**（Clash 切节点换国家 → 跳过本轮）|
-| **Z.AI** | 无（国内直连）| — |
-| **Kimi** | 无（国内直连）| — |
-| **DeepSeek** | 无（国内直连，余额查询轻量）| — |
-| **OpenCode Go** | auth cookie 过期 → 无法获取用量 | 过期时提示用户重新从浏览器复制 cookie |
-
-### OpenCode Go 配置
-
-OpenCode Go 没有公开 API，通过 workspace ID + auth cookie 从网页控制台抓取用量数据。
-
-1. 在浏览器中登录 `https://opencode.ai`，进入 Go 用量页面（URL 含 `wrk_...`）
-2. 打开 DevTools → Application → Cookies → `opencode.ai` → 复制 `auth` cookie 的值
-3. 创建 `~/.config/notchquota/opencode_go.json`：
-
-```json
-{
-  "workspaceId": "wrk_你的workspaceID",
-  "authCookie": "Fe26.2**...你的auth cookie..."
-}
-```
-
-### GUI 子进程 PATH
-- macOS GUI app 的子进程 PATH 默认不含 `~/.local/bin`，故 Swift 端需补全 PATH
-
-## License
-
-MIT
+本项目由 [NotchQuota](https://github.com/git-qiaozq/NotchQuota) 独立发展而来。

@@ -1,0 +1,29 @@
+name: Build native Live Activity
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select a macOS 27.3 or newer SDK
+        shell: bash
+        run: |
+          for app in /Applications/Xcode*.app; do
+            version=$(DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk macosx --show-sdk-version) || continue
+            if awk -F. '{ exit !(($1 > 27) || ($1 == 27 && $2 >= 3)) }' <<< "$version"; then
+              echo "DEVELOPER_DIR=$app/Contents/Developer" >> "$GITHUB_ENV"
+              echo "Using $app (SDK $version)"
+              exit 0
+            fi
+          done
+          echo "::error::The runner has no macOS 27.3 SDK."
+          exit 1
+      - name: Build host and embedded widget
+        run: |
+          xcodebuild -project QuotaIsle.xcodeproj -scheme QuotaIsle -configuration Release -derivedDataPath "$RUNNER_TEMP/build" CODE_SIGNING_ALLOWED=NO build
+          app="$RUNNER_TEMP/build/Build/Products/Release/QuotaIsle.app"
+          test -x "$app/Contents/PlugIns/QuotaIsleActivity.appex/Contents/MacOS/QuotaIsleActivity"
+          test -f "$app/Contents/Resources/quota_probe.py"

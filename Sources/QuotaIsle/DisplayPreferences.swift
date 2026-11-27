@@ -7,12 +7,14 @@ extension Notification.Name {
 
 // 面板触发方式:刘海悬停,或屏幕左上/右上角触发(类触发角)
 enum QuotaTriggerMode: String {
+    case menuBar
     case notch
     case topLeftCorner
     case topRightCorner
 
     var displayName: String {
         switch self {
+        case .menuBar: return "菜单栏"
         case .notch: return "刘海悬停"
         case .topLeftCorner: return "左上角触发"
         case .topRightCorner: return "右上角触发"
@@ -22,6 +24,7 @@ enum QuotaTriggerMode: String {
     // 设置开关分段里的短标签(分段窄,省略"触发")
     var shortName: String {
         switch self {
+        case .menuBar: return "菜单栏"
         case .notch: return "刘海悬停"
         case .topLeftCorner: return "左上角"
         case .topRightCorner: return "右上角"
@@ -47,11 +50,11 @@ enum QuotaDisplayPreferences {
 
     private static let hiddenCardIDsKey = "hiddenQuotaCardIDs"
     private static let cardOrderKey = "quotaCardOrder"
-    private static let triggerModeKey = "quotaTriggerMode"
+    private static let triggerModeKey = "quotaIsleTriggerMode"
 
     static var triggerMode: QuotaTriggerMode {
         get {
-            QuotaTriggerMode(rawValue: UserDefaults.standard.string(forKey: triggerModeKey) ?? "") ?? .notch
+            QuotaTriggerMode(rawValue: UserDefaults.standard.string(forKey: triggerModeKey) ?? "") ?? .menuBar
         }
         set {
             guard newValue != triggerMode else { return }

@@ -7,6 +7,8 @@ final class NotchWindow: NSWindow {
 }
 
 final class AppController: NSObject, NSApplicationDelegate {
+    private var menuBar: MenuBarController?
+    private var pendingOpen = false
     private var hotZone: NotchWindow!
     private var panelWindow: NotchWindow!
     private var panelView: PanelView!
@@ -33,10 +35,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         var center: CGFloat { (left + right) / 2 }
         var width: CGFloat { right - left }
     }
-    private var cachedGeom: NotchGeom?
+
 
     private func notchGeom(_ screen: NSScreen) -> NotchGeom {
-        if let g = cachedGeom { return g }
         let sf = screen.frame
         let g: NotchGeom
         if let l = screen.auxiliaryTopLeftArea, let r = screen.auxiliaryTopRightArea {
@@ -46,7 +47,6 @@ final class AppController: NSObject, NSApplicationDelegate {
             let w: CGFloat = 200
             g = NotchGeom(left: sf.midX - w / 2, right: sf.midX + w / 2, height: 0)
         }
-        cachedGeom = g
         return g
     }
 
@@ -54,9 +54,13 @@ final class AppController: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         // 开机自启:按持久化意图纠正系统注册状态(用户在系统设置里改过时恢复)
         debugLog("LAUNCHATLOGIN \(LaunchAtLogin.reapplyIfNeeded())")
-        guard let screen = NSScreen.main else { return }
-        setupHotZone(screen: screen)
-        setupPanel(screen: screen)
+        let menu = MenuBarController()
+        menu.configure { [weak self] in self?.refresh(force: true) }
+        menuBar = menu
+        triggerModeChanged()
+        NotificationCenter.default.addObserver(self, selector: #selector(triggerModeChanged),
+                                               name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        if pendingOpen { pendingOpen = false; menu.show() }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(cardVisibilityChanged),
@@ -72,6 +76,11 @@ final class AppController: NSObject, NSApplicationDelegate {
         refresh()
         startRefreshTimer()
         setupActivityGates()
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard urls.contains(where: { $0.scheme == "quotaisle" && $0.host == "quotas" }) else { return }
+        if let menuBar { menuBar.show() } else { pendingOpen = true }
     }
 
     private func startRefreshTimer() {
@@ -147,7 +156,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
     private var cornerMode: PanelCorner? {
         switch QuotaDisplayPreferences.triggerMode {
-        case .notch: return nil
+        case .menuBar, .notch: return nil
         case .topLeftCorner: return .left
         case .topRightCorner: return .right
         }
@@ -156,6 +165,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private func hotZoneRect(for screen: NSScreen) -> NSRect {
         let sf = screen.frame
         switch QuotaDisplayPreferences.triggerMode {
+        case .menuBar: return .zero
         case .notch:
             let g = notchGeom(screen)
             let belowExtra: CGFloat = 10
@@ -248,8 +258,6 @@ final class AppController: NSObject, NSApplicationDelegate {
         let g = notchGeom(screen)
 
         renderPanel()
-        // 展开面板时按需强制刷新(层1的"按需"部分):Claude 会跳过缓存取实时
-        refresh(force: true)
         // 刘海模式:顶部留出刘海融合区并水平居中包裹刘海
         // 角落模式:无融合区,面板贴屏幕对应侧缘并多出 1pt,把边缘边线推出可视区
         // (与角落热区连成一片,光标贴边下移不脱开)
@@ -490,9 +498,16 @@ final class AppController: NSObject, NSApplicationDelegate {
     private func refresh(force: Bool = false) {
         guard !isRefreshing else { return }
         isRefreshing = true
+        menuBar?.store.refreshing = true
         QuotaFetcher.fetch(force: force) { [weak self] svcs in
             guard let self = self else { return }
             self.isRefreshing = false
+            if let store = self.menuBar?.store {
+                store.apply(svcs)
+                #if QUOTA_LIVE_ACTIVITIES
+                if #available(macOS 27.3, *) { QuotaActivityController.shared.update(from: store) }
+                #endif
+            }
             self.services = svcs
             self.lastUpdate = Date()
             if self.isOpen { self.renderPanel(updateFrame: true) }
@@ -500,6 +515,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     @objc private func cardVisibilityChanged() {
+        menuBar?.store.reorder()
         guard isOpen else { return }
         renderPanel(updateFrame: true)
     }
@@ -507,10 +523,11 @@ final class AppController: NSObject, NSApplicationDelegate {
     // ── 触发方式切换:收起面板,把热区搬到新位置 ──
     @objc private func triggerModeChanged() {
         if isOpen { closePanel() }
-        guard let screen = NSScreen.main else { return }
-        let rect = hotZoneRect(for: screen)
-        notchHotRect = rect
-        hotZone.setFrame(rect, display: true)
+        hotZone?.orderOut(nil)
+        hotZone = nil
+        guard QuotaDisplayPreferences.triggerMode != .menuBar, let screen = NSScreen.main else { return }
+        if panelWindow == nil { setupPanel(screen: screen) }
+        setupHotZone(screen: screen)
     }
 
     private func renderPanel(updateFrame: Bool = false) {
@@ -536,14 +553,9 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     // ── 诊断:把几何坐标写到文件,便于排查贴合问题 ──
     private func debugLog(_ s: String) {
-        let path = FileManager.default.homeDirectoryForCurrentUser.path
-            + "/NotchQuota/debug.log"
-        let line = "\(Date()) | \(s)\n"
-        if let h = FileHandle(forWritingAtPath: path) {
-            h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); h.closeFile()
-        } else {
-            try? line.write(toFile: path, atomically: true, encoding: .utf8)
-        }
+        #if DEBUG
+        NSLog("QuotaIsle: %@", s)
+        #endif
     }
 }
 

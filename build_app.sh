@@ -1,52 +1,31 @@
 #!/bin/bash
-# 把编译产物打包成 NotchQuota.app(含图标)
-set -e
-cd ~/NotchQuota
+# Build the menu bar app with the installed Command Line Tools.
+set -euo pipefail
+cd "$(dirname "$0")"
+dest=${1:-"$HOME/Applications"}
+mkdir -p "$dest"
+dest=$(cd "$dest" && pwd)
+stage=$(mktemp -d "$dest/.quotaisle-build.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
 swift build -c release
-
-# 若图标不存在则重新生成
-if [ ! -f AppIcon.icns ]; then
-  echo "生成图标..."
-  swift scripts/make_icon.swift AppIconSource.png
-  ICONSET=AppIcon.iconset; rm -rf "$ICONSET"; mkdir -p "$ICONSET"
-  specs=("16 32" "32 64" "128 256" "256 512" "512 1024")
-  i=0
-  while [ $i -lt ${#specs[@]} ]; do
-    read base ret <<< "${specs[$i]}"
-    sips -z "$base" "$base" AppIconSource.png --out "$ICONSET/icon_${base}x${base}.png" >/dev/null 2>&1
-    sips -z "$ret" "$ret" AppIconSource.png --out "$ICONSET/icon_${base}x${base}@2x.png" >/dev/null 2>&1
-    i=$((i+1))
-  done
-  iconutil -c icns "$ICONSET" -o AppIcon.icns
+bin=$(swift build -c release --show-bin-path)
+bundle="$stage/QuotaIsle.app"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+install -m 755 "$bin/QuotaIsle" "$bundle/Contents/MacOS/QuotaIsle"
+cp Packaging/Info.plist "$bundle/Contents/Info.plist"
+cp AppIcon.icns probe/quota_probe.py "$bundle/Contents/Resources/"
+plutil -lint "$bundle/Contents/Info.plist"
+codesign --force --sign - "$bundle"
+codesign --verify --strict "$bundle"
+if [[ -e "$dest/QuotaIsle.app" ]]; then
+    if [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$dest/QuotaIsle.app/Contents/Info.plist")" != com.simaojiu.notchquota ]]; then
+        echo "目标位置已有其他应用" >&2
+        exit 1
+    fi
+    mv "$dest/QuotaIsle.app" "$stage/previous.app"
 fi
-
-APP=~/Applications/NotchQuota.app
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/release/NotchQuota "$APP/Contents/MacOS/NotchQuota"
-cp AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
-
-cat > "$APP/Contents/Info.plist" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleName</key><string>NotchQuota</string>
-  <key>CFBundleDisplayName</key><string>NotchQuota</string>
-  <key>CFBundleIdentifier</key><string>com.simaojiu.notchquota</string>
-  <key>CFBundleVersion</key><string>0.1</string>
-  <key>CFBundleShortVersionString</key><string>0.1</string>
-  <key>CFBundleExecutable</key><string>NotchQuota</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleIconFile</key><string>AppIcon</string>
-  <key>LSUIElement</key><true/>
-  <key>LSMinimumSystemVersion</key><string>13.0</string>
-  <key>NSHighResolutionCapable</key><true/>
-</dict>
-</plist>
-PLIST
-
-# 刷新 Finder/Launchpad 图标缓存
-touch "$APP"
-
-echo "✅ 打包完成(含图标): $APP"
+if ! mv "$bundle" "$dest/QuotaIsle.app"; then
+    if [[ -d "$stage/previous.app" ]]; then mv "$stage/previous.app" "$dest/QuotaIsle.app"; fi
+    exit 1
+fi
+echo "$dest/QuotaIsle.app"

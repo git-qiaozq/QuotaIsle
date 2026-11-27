@@ -4,12 +4,14 @@ import Foundation
 struct QuotaMetric: Decodable {
     let label: String
     let usedPct: Double?
+    let resetAt: Double?
     let reset: String?
     let text: String?
 
     enum CodingKeys: String, CodingKey {
         case label
         case usedPct = "used_pct"
+        case resetAt = "reset_at"
         case reset
         case text
     }
@@ -40,6 +42,7 @@ struct QuotaService: Decodable, Identifiable {
     let detail: String
     let metrics: [QuotaMetric]
     let url: String
+    let sampledAt: Double?
     let balance: BalanceInfo?   // 仅余额型服务(DeepSeek)有值,其余为 nil
 
     var isOK: Bool { status == "ok" }
@@ -48,8 +51,12 @@ struct QuotaService: Decodable, Identifiable {
 // 调 Python probe 脚本，拿统一 JSON
 enum QuotaFetcher {
     static var probePath: String {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return "\(home)/NotchQuota/probe/quota_probe.py"
+        if let url = Bundle.main.url(forResource: "quota_probe", withExtension: "py") {
+            return url.path
+        }
+        return URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("probe/quota_probe.py").path
     }
 
     static func fetch(completion: @escaping ([QuotaService]) -> Void) {
@@ -74,11 +81,12 @@ enum QuotaFetcher {
         }
         let pipe = Pipe()
         proc.standardOutput = pipe
-        proc.standardError = Pipe()
+        proc.standardError = FileHandle.nullDevice
         do {
             try proc.run()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             proc.waitUntilExit()
+            guard proc.terminationStatus == 0 else { return [] }
             let decoded = try JSONDecoder().decode([QuotaService].self, from: data)
             return decoded
         } catch {
@@ -96,6 +104,9 @@ enum QuotaFetcher {
         let extraPaths = ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
         let existing = env["PATH"] ?? "/usr/bin:/bin"
         env["PATH"] = (extraPaths.joined(separator: ":") + ":" + existing)
+        if env["SSL_CERT_FILE"] == nil && FileManager.default.fileExists(atPath: "/etc/ssl/cert.pem") {
+            env["SSL_CERT_FILE"] = "/etc/ssl/cert.pem"
+        }
         proc.environment = env
         return proc
     }

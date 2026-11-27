@@ -1,0 +1,383 @@
+// !$*UTF8*$!
+{
+			archiveVersion = 1;
+			classes = {
+		};
+			objectVersion = 56;
+			objects = {
+			56A953DA4C1ED008B4F4B273 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			path = QuotaIsle.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+			EB846195A00A36381FFD6F03 = {
+			isa = PBXFileReference;
+			explicitFileType = "wrapper.app-extension";
+			path = QuotaIsleActivity.appex;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+			FBDC4F23F93125BBEEAE800C = {
+			isa = PBXGroup;
+			name = Products;
+			children = (56A953DA4C1ED008B4F4B273, EB846195A00A36381FFD6F03);
+			sourceTree = "<group>";
+		};
+			00C1DE18ACF346558132BE9A = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = Sources/QuotaIsle/AppController.swift;
+			sourceTree = SOURCE_ROOT;
+		};
+			BE190DB7844671318C85F073 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = Sources/QuotaIsle/DisplayPreferences.swift;
+			sourceTree = SOURCE_ROOT;
+		};
+			21EB1C7D22AC595A151D0FBC = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = Sources/QuotaIsle/MenuBarController.swift;
+			sourceTree = SOURCE_ROOT;
+		};
+			95D57E3295B83E38D8C6D4E8 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = Sources/QuotaIsle/MenuDashboard.swift;
+			sourceTree = SOURCE_ROOT;
+		};
+			563ABF76EEEFF7A9473EA387 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = Sources/QuotaIsle/PanelView.swift;
+			sourceTree = SOURCE_ROOT;
+		};
+			53D029654B6DE34624B022B2 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = Sources/QuotaIsle/QuotaModel.swift;
+			sourceTree = SOURCE_ROOT;
+		};
+			4E3B40638ED204D5EAA06ED4 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = Sources/QuotaIsle/SettingsWindow.swift;
+			sourceTree = SOURCE_ROOT;
+		};
+			61570CF5775A15B9547AFF45 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = Sources/QuotaIsle/main.swift;
+			sourceTree = SOURCE_ROOT;
+		};
+			75033E8923A25AA0F7F28476 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = LiveActivity/QuotaActivityAttributes.swift;
+			sourceTree = SOURCE_ROOT;
+		};
+			D0BA020A513297434129B341 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = LiveActivity/QuotaActivityController.swift;
+			sourceTree = SOURCE_ROOT;
+		};
+			9BF3D13537588ACBB75FEE01 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = LiveActivity/QuotaActivityWidget.swift;
+			sourceTree = SOURCE_ROOT;
+		};
+			85E8D0373638026205E4297A = {
+			isa = PBXFileReference;
+			lastKnownFileType = image.icns;
+			path = AppIcon.icns;
+			sourceTree = SOURCE_ROOT;
+		};
+			034AFFF3CB905DD08C1B3575 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.script.python;
+			path = probe/quota_probe.py;
+			sourceTree = SOURCE_ROOT;
+		};
+			7AC35E6C00A15CFE82AC84A7 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml;
+			path = Packaging/Info.plist;
+			sourceTree = SOURCE_ROOT;
+		};
+			3370F43C4E6BB3249B5BC3CB = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml;
+			path = Packaging/ActivityInfo.plist;
+			sourceTree = SOURCE_ROOT;
+		};
+			9B05CE801470DBF052AF0690 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml;
+			path = Packaging/Activity.entitlements;
+			sourceTree = SOURCE_ROOT;
+		};
+			325F10A6957A34D66CB8C0E4 = {
+			isa = PBXGroup;
+			children = (00C1DE18ACF346558132BE9A, BE190DB7844671318C85F073, 21EB1C7D22AC595A151D0FBC, 95D57E3295B83E38D8C6D4E8, 563ABF76EEEFF7A9473EA387, 53D029654B6DE34624B022B2, 4E3B40638ED204D5EAA06ED4, 61570CF5775A15B9547AFF45, 75033E8923A25AA0F7F28476, D0BA020A513297434129B341, 9BF3D13537588ACBB75FEE01, 85E8D0373638026205E4297A, 034AFFF3CB905DD08C1B3575, 7AC35E6C00A15CFE82AC84A7, 3370F43C4E6BB3249B5BC3CB, 9B05CE801470DBF052AF0690, FBDC4F23F93125BBEEAE800C);
+			sourceTree = "<group>";
+		};
+			83BA866110DA1B5902155457 = {
+			isa = PBXBuildFile;
+			fileRef = EB846195A00A36381FFD6F03;
+			settings = {
+			ATTRIBUTES = (RemoveHeadersOnCopy);
+		};
+		};
+			51549C11222F1F2477D24486 = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (83BA866110DA1B5902155457);
+			runOnlyForDeploymentPostprocessing = 0;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			name = "Embed App Extensions";
+		};
+			D799BAE6088A90139B415FCC = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 98F54143AB4E86B28C3AFEE0;
+			proxyType = 1;
+			remoteGlobalIDString = BA6EF276D506B63B585DCEE3;
+			remoteInfo = QuotaIsleActivity;
+		};
+			E9FAD0C6CD43534327C0AF90 = {
+			isa = PBXTargetDependency;
+			target = BA6EF276D506B63B585DCEE3;
+			targetProxy = D799BAE6088A90139B415FCC;
+		};
+			336D47ECB9F02D6A8039BA6A = {
+			isa = PBXBuildFile;
+			fileRef = 00C1DE18ACF346558132BE9A;
+		};
+			5731AB7CB8400FA5924E808A = {
+			isa = PBXBuildFile;
+			fileRef = BE190DB7844671318C85F073;
+		};
+			B476C7690B2E9FF9EDA3F07F = {
+			isa = PBXBuildFile;
+			fileRef = 21EB1C7D22AC595A151D0FBC;
+		};
+			AD2F48293D2BD390B869AFEC = {
+			isa = PBXBuildFile;
+			fileRef = 95D57E3295B83E38D8C6D4E8;
+		};
+			9D1B42CFF044235BDBC180BC = {
+			isa = PBXBuildFile;
+			fileRef = 563ABF76EEEFF7A9473EA387;
+		};
+			59F90644F0FA5296A052522F = {
+			isa = PBXBuildFile;
+			fileRef = 53D029654B6DE34624B022B2;
+		};
+			268D648A6DCC0343E3AADD29 = {
+			isa = PBXBuildFile;
+			fileRef = 4E3B40638ED204D5EAA06ED4;
+		};
+			21C4FE1E8CA360C3B5759F1F = {
+			isa = PBXBuildFile;
+			fileRef = 61570CF5775A15B9547AFF45;
+		};
+			009B51CC09BA0B690C661F86 = {
+			isa = PBXBuildFile;
+			fileRef = 75033E8923A25AA0F7F28476;
+		};
+			8F634191F74D99D26B0EE965 = {
+			isa = PBXBuildFile;
+			fileRef = D0BA020A513297434129B341;
+		};
+			C63380D126F1E2F25F9FC866 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (336D47ECB9F02D6A8039BA6A, 5731AB7CB8400FA5924E808A, B476C7690B2E9FF9EDA3F07F, AD2F48293D2BD390B869AFEC, 9D1B42CFF044235BDBC180BC, 59F90644F0FA5296A052522F, 268D648A6DCC0343E3AADD29, 21C4FE1E8CA360C3B5759F1F, 009B51CC09BA0B690C661F86, 8F634191F74D99D26B0EE965);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+			19BE61280AB2581477CCBBEF = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+			95BC13D915CCF6FE1A0A3ADF = {
+			isa = PBXBuildFile;
+			fileRef = 85E8D0373638026205E4297A;
+		};
+			DCE25445B1BA900DC2C3AAD3 = {
+			isa = PBXBuildFile;
+			fileRef = 034AFFF3CB905DD08C1B3575;
+		};
+			6388DF2A0FDF219D70DF9434 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (95BC13D915CCF6FE1A0A3ADF, DCE25445B1BA900DC2C3AAD3);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+			8589F4D66B3666A20CA5A39F = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+			PRODUCT_NAME = QuotaIsle;
+			PRODUCT_BUNDLE_IDENTIFIER = com.simaojiu.notchquota;
+			INFOPLIST_FILE = Packaging/Info.plist;
+			MACOSX_DEPLOYMENT_TARGET = 13.0;
+			LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks");
+			SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) QUOTA_LIVE_ACTIVITIES";
+		};
+		};
+			0B259174AF4466BB093978EA = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+			PRODUCT_NAME = QuotaIsle;
+			PRODUCT_BUNDLE_IDENTIFIER = com.simaojiu.notchquota;
+			INFOPLIST_FILE = Packaging/Info.plist;
+			MACOSX_DEPLOYMENT_TARGET = 13.0;
+			LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks");
+			SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) QUOTA_LIVE_ACTIVITIES";
+		};
+		};
+			313472B94D19FE4E673AC22A = {
+			isa = XCConfigurationList;
+			buildConfigurations = (8589F4D66B3666A20CA5A39F, 0B259174AF4466BB093978EA);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+			FEA3133C3A611797ADD48C02 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 313472B94D19FE4E673AC22A;
+			buildPhases = (C63380D126F1E2F25F9FC866, 19BE61280AB2581477CCBBEF, 6388DF2A0FDF219D70DF9434, 51549C11222F1F2477D24486);
+			buildRules = ();
+			dependencies = (E9FAD0C6CD43534327C0AF90);
+			name = QuotaIsle;
+			productName = QuotaIsle;
+			productReference = 56A953DA4C1ED008B4F4B273;
+			productType = "com.apple.product-type.application";
+		};
+			8761D64C88F99234FB7D6FE2 = {
+			isa = PBXBuildFile;
+			fileRef = 75033E8923A25AA0F7F28476;
+		};
+			D54F9AFA8D0466F327264C6F = {
+			isa = PBXBuildFile;
+			fileRef = 9BF3D13537588ACBB75FEE01;
+		};
+			45CFE9C3E3F7B061F90FEE19 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (8761D64C88F99234FB7D6FE2, D54F9AFA8D0466F327264C6F);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+			24B3328330607981B258B0C8 = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+			41A554F92CB00CAD1E8F054A = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+			169A6BA39AAB03D33DFD3A14 = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+			PRODUCT_NAME = QuotaIsleActivity;
+			PRODUCT_BUNDLE_IDENTIFIER = com.simaojiu.notchquota.activity;
+			INFOPLIST_FILE = Packaging/ActivityInfo.plist;
+			MACOSX_DEPLOYMENT_TARGET = 27.3;
+			LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks", "@executable_path/../../../../Frameworks");
+			CODE_SIGN_ENTITLEMENTS = Packaging/Activity.entitlements;
+			APPLICATION_EXTENSION_API_ONLY = YES;
+			SKIP_INSTALL = YES;
+		};
+		};
+			79E90E52B791334A5534F582 = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+			PRODUCT_NAME = QuotaIsleActivity;
+			PRODUCT_BUNDLE_IDENTIFIER = com.simaojiu.notchquota.activity;
+			INFOPLIST_FILE = Packaging/ActivityInfo.plist;
+			MACOSX_DEPLOYMENT_TARGET = 27.3;
+			LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks", "@executable_path/../../../../Frameworks");
+			CODE_SIGN_ENTITLEMENTS = Packaging/Activity.entitlements;
+			APPLICATION_EXTENSION_API_ONLY = YES;
+			SKIP_INSTALL = YES;
+		};
+		};
+			DEFFC2E6335B26E2D2A60C68 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (169A6BA39AAB03D33DFD3A14, 79E90E52B791334A5534F582);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+			BA6EF276D506B63B585DCEE3 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DEFFC2E6335B26E2D2A60C68;
+			buildPhases = (45CFE9C3E3F7B061F90FEE19, 24B3328330607981B258B0C8, 41A554F92CB00CAD1E8F054A);
+			buildRules = ();
+			dependencies = ();
+			name = QuotaIsleActivity;
+			productName = QuotaIsleActivity;
+			productReference = EB846195A00A36381FFD6F03;
+			productType = "com.apple.product-type.app-extension";
+		};
+			79CC1C9A36CFE0411538FFB9 = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+			SDKROOT = macosx;
+			SWIFT_VERSION = 5.0;
+			CODE_SIGN_STYLE = Automatic;
+			CLANG_ENABLE_MODULES = YES;
+			ENABLE_HARDENED_RUNTIME = YES;
+			SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			DEBUG_INFORMATION_FORMAT = dwarf;
+		};
+		};
+			17F792CC7D697E603D275315 = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+			SDKROOT = macosx;
+			SWIFT_VERSION = 5.0;
+			CODE_SIGN_STYLE = Automatic;
+			CLANG_ENABLE_MODULES = YES;
+			ENABLE_HARDENED_RUNTIME = YES;
+			SWIFT_OPTIMIZATION_LEVEL = "-O";
+			DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+		};
+		};
+			95AD8955507CB06179631D1A = {
+			isa = XCConfigurationList;
+			buildConfigurations = (79CC1C9A36CFE0411538FFB9, 17F792CC7D697E603D275315);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+			98F54143AB4E86B28C3AFEE0 = {
+			isa = PBXProject;
+			attributes = {
+			LastUpgradeCheck = 2700;
+		};
+			buildConfigurationList = 95AD8955507CB06179631D1A;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base);
+			mainGroup = 325F10A6957A34D66CB8C0E4;
+			productRefGroup = FBDC4F23F93125BBEEAE800C;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (FEA3133C3A611797ADD48C02, BA6EF276D506B63B585DCEE3);
+		};
+		};
+			rootObject = 98F54143AB4E86B28C3AFEE0;
+		}

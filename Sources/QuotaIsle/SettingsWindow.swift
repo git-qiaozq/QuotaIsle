@@ -85,7 +85,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         icon.frame = NSRect(x: (sideW - iconSize) / 2, y: H - 48 - iconSize,
                             width: iconSize, height: iconSize)
 
-        let nameLbl = NSTextField(labelWithString: "NotchQuota")
+        let nameLbl = NSTextField(labelWithString: "QuotaIsle")
         nameLbl.font = .systemFont(ofSize: 17, weight: .semibold)
         nameLbl.textColor = .white
         nameLbl.alignment = .center
@@ -93,7 +93,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         nameLbl.frame.origin = NSPoint(x: (sideW - nameLbl.frame.width) / 2,
                                        y: icon.frame.minY - 26)
 
-        let subLbl = NSTextField(labelWithString: "刘海用量监控")
+        let subLbl = NSTextField(labelWithString: "额度岛 · AI 平台用量")
         subLbl.font = .systemFont(ofSize: 11)
         subLbl.textColor = NSColor(white: 0.6, alpha: 1)
         subLbl.alignment = .center
@@ -208,8 +208,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
         // ── 触发方式行 ──
         let triggerRow = makeRow(y: pad)
-        let triggerMain = rowMainLabel("弹出位置")
-        let triggerHint = rowHintLabel("悬停刘海,或划入屏幕角落")
+        let triggerMain = rowMainLabel("额外触发区")
+        let triggerHint = rowHintLabel("菜单栏始终可用")
         let modeSwitch = TriggerModeSwitch(frame: NSRect(x: 0, y: 0, width: 220, height: 28))
         modeSwitch.setMode(QuotaDisplayPreferences.triggerMode, animated: false)
         modeSwitch.onChange = { QuotaDisplayPreferences.triggerMode = $0 }
@@ -305,7 +305,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     @objc private func openRepo() {
-        NSWorkspace.shared.open(URL(string: "https://github.com/git-qiaozq/NotchQuota")!)
+        NSWorkspace.shared.open(URL(string: "https://github.com/git-qiaozq/QuotaIsle")!)
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -510,9 +510,9 @@ final class TriggerModeSwitch: NSView {
     override var mouseDownCanMoveWindow: Bool { false }
 
     var onChange: ((QuotaTriggerMode) -> Void)?
-    private(set) var mode: QuotaTriggerMode = .notch
+    private(set) var mode: QuotaTriggerMode = .menuBar
 
-    private let modes: [QuotaTriggerMode] = [.notch, .topLeftCorner, .topRightCorner]
+    private let modes: [QuotaTriggerMode] = [.menuBar, .notch, .topLeftCorner, .topRightCorner]
 
     private let trackLayer = CALayer()
     private let thumb = CAGradientLayer()

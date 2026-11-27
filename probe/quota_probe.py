@@ -2,7 +2,7 @@
 from __future__ import annotations
 """
 quota_probe.py — 统一采集 Codex / Claude / Z.AI / Kimi / DeepSeek / OpenCode Go / Cursor 用量与余额。
-输出一份 JSON 数组到 stdout，供 NotchQuota.app 渲染。
+输出一份 JSON 数组到 stdout，供 QuotaIsle 渲染。
 
 每个采集器都用 try/except 包住：单家失败不影响其它几家，
 失败时返回 status="error" + 简短原因，UI 据此降级显示。
@@ -82,6 +82,7 @@ def _codex_cached_result(detail: str) -> dict | None:
         if os.path.exists(_CODEX_CACHE):
             d = json.load(open(_CODEX_CACHE))
             if d.get("status") == "ok":
+                d.setdefault("sampledAt", os.path.getmtime(_CODEX_CACHE))
                 d["detail"] = detail
                 return d
     except Exception:
@@ -152,7 +153,6 @@ def _codex_metrics_from_rate_limit(rate_limit: dict) -> list[dict]:
             "label": label,
             "used_pct": round(window.get("used_percent", 0), 1),
             "reset": _human_reset(window.get("reset_at", 0)),
-            # 仅供本地缓存判断是否仍是同一统计周期；AppKit 解码会忽略此字段。
             "reset_at": window.get("reset_at", 0),
         }
     return [
@@ -231,7 +231,7 @@ def probe_codex() -> dict:
 
     # 层2: 退避中 — 优先返回上次成功缓存(保持 UI 不被打断),只有完全没有缓存时才显示橙色提示
     in_backoff = fails >= _CODEX_FAIL_THRESHOLD
-    if in_backoff and not forced:
+    if in_backoff and not forced and _now() - os.path.getmtime(_CODEX_FAIL_FILE) < _CODEX_BACKOFF_TTL:
         cached = _codex_cached_result("节点不通,显示上次结果")
         if cached:
             return cached
@@ -250,6 +250,7 @@ def probe_codex() -> dict:
                 if age < _CODEX_TTL:
                     d = json.load(open(_CODEX_CACHE))
                     if d.get("status") == "ok":
+                        d.setdefault("sampledAt", _now() - age)
                         d["detail"] = f"缓存{int(age/60)}m"
                         return d
         except Exception:
@@ -278,6 +279,7 @@ def probe_codex() -> dict:
                     _codex_reset_fails()
                     return cached
 
+        result["sampledAt"] = _now()
         _codex_reset_fails()    # 成功 → 清零,恢复正常频率
         try:
             os.makedirs(os.path.dirname(_CODEX_CACHE), exist_ok=True)
@@ -295,11 +297,8 @@ def probe_codex() -> dict:
 
 
 # ───────────────────────── Claude ─────────────────────────
-# Claude Pro 用量:用 keychain 里的 OAuth token 发一条 haiku 最小请求,
-# 从响应 header 里提取 ratelimit-unified 字段(5h/7d 窗口 utilization + reset)。
-
 def _claude_get_token() -> dict:
-    """从 keychain 读 Claude Code 的 OAuth 凭证。返回 {token, refresh, expires_at} 或 {}。"""
+    """从 keychain 读 Claude Code 的 OAuth 凭证。仅取用量查询需要的字段。"""
     raw = subprocess.run(
         ["security", "find-generic-password", "-s", "Claude Code-credentials", "-w"],
         capture_output=True, text=True, timeout=8,
@@ -311,206 +310,65 @@ def _claude_get_token() -> dict:
         oauth = cred.get("claudeAiOauth", {})
         return {
             "token": oauth.get("accessToken", ""),
-            "refresh": oauth.get("refreshToken", ""),
-            "expires_at": oauth.get("expiresAt", 0),
             "sub": oauth.get("subscriptionType", ""),
         }
     except Exception:
         return {}
 
 
-def _claude_refresh_token(refresh_token: str) -> str:
-    """用 refresh_token 静默续期,返回新 access_token。
-    注意:Claude.ai 的 OAuth token endpoint 有 Cloudflare 防护,对脚本请求不友好,
-    且真正的 client_id/endpoint 嵌在 Claude Code 内部。此处为尽力而为的尝试,
-    失败时返回空(由调用方降级为"请运行 claude /login 重新登录")。"""
-    import urllib.request, urllib.parse
-    client_ids = [
-        "9d1c250a-e61b-44d9-88ed-5944d1962f5e",  # Claude Code 客户端(从二进制提取)
-    ]
-    for cid in client_ids:
-        data = urllib.parse.urlencode({
-            "grant_type": "refresh_token",
-            "refresh_token": refresh_token,
-            "client_id": cid,
-        }).encode()
-        try:
-            r = urllib.request.urlopen(urllib.request.Request(
-                "https://console.anthropic.com/v1/oauth/token",
-                data=data, method="POST",
-                headers={"content-type": "application/json"}), timeout=15)
-            return json.loads(r.read()).get("access_token", "")
-        except Exception:
-            continue
-    return ""
-
-
 _CLAUDE_CACHE = os.path.join(HOME, ".cache", "notchquota_claude.json")
-_CLAUDE_TTL = 900  # 15 分钟:降频防封号(层1)
-_CLAUDE_LAST_COUNTRY_FILE = os.path.join(HOME, ".cache", "notchquota_claude_country")
-
-
-def _claude_get_country() -> str:
-    """查当前出口 IP 所在国家(轻量,~0.3s)。失败返回空。"""
-    import urllib.request
-    try:
-        r = urllib.request.urlopen(
-            "http://ip-api.com/json/?fields=countryCode", timeout=4)
-        return json.loads(r.read()).get("countryCode", "")
-    except Exception:
-        return ""
-
-
-def _claude_last_country() -> str:
-    try:
-        return open(_CLAUDE_LAST_COUNTRY_FILE).read().strip()
-    except Exception:
-        return ""
-
-
-def _claude_save_country(c: str) -> None:
-    try:
-        os.makedirs(os.path.dirname(_CLAUDE_LAST_COUNTRY_FILE), exist_ok=True)
-        open(_CLAUDE_LAST_COUNTRY_FILE, "w").write(c)
-    except Exception:
-        pass
-
-
-def _probe_claude_fresh() -> dict:
-    """实际发请求取 Claude 用量(无门控)。"""
-    out = {
-        "id": "claude", "name": "Claude", "plan": "Claude Pro",
-        "status": "error", "detail": "", "metrics": [],
-        "url": "https://claude.ai/new#settings/usage",
-    }
-    import urllib.request, urllib.error
-    try:
-        cred = _claude_get_token()
-        token = cred.get("token", "")
-        if not token:
-            out["detail"] = "未找到 Claude 凭证"
-            return out
-
-        # token 过期 → 尝试刷新
-        expires_at = cred.get("expires_at", 0) / 1000.0 if cred.get("expires_at") else 0
-        refresh_tried = False
-        if expires_at and expires_at < _now() and cred.get("refresh"):
-            refresh_tried = True
-            new_token = _claude_refresh_token(cred["refresh"])
-            if new_token:
-                token = new_token
-                refresh_tried = False  # 刷新成功,不算失败
-
-        # 发最小请求
-        body = json.dumps({
-            "model": "claude-haiku-4-5",
-            "max_tokens": 1,
-            "messages": [{"role": "user", "content": "hi"}],
-        }).encode()
-        req = urllib.request.Request("https://api.anthropic.com/v1/messages",
-            data=body, method="POST", headers={
-                "Authorization": f"Bearer {token}",
-                "anthropic-version": "2023-06-01",
-                "content-type": "application/json",
-                "anthropic-beta": "oauth-2025-04-20",
-            })
-        try:
-            r = urllib.request.urlopen(req, timeout=15)
-        except urllib.error.HTTPError as e:
-            if e.code == 401:
-                if refresh_tried:
-                    out["detail"] = "登录已过期,请运行 claude /login 重新登录"
-                else:
-                    out["detail"] = "token 失效(请运行 claude 重新登录)"
-            else:
-                out["detail"] = f"HTTP {e.code}"
-            return out
-
-        # 解析 header 里的 ratelimit-unified 字段
-        hdr = r.headers
-        def _util(window):
-            v = hdr.get(f"anthropic-ratelimit-unified-{window}-utilization")
-            return float(v) * 100 if v else None
-        def _reset(window):
-            v = hdr.get(f"anthropic-ratelimit-unified-{window}-reset")
-            return float(v) if v else 0
-
-        metrics = []
-        five_u = _util("5h")
-        if five_u is not None:
-            metrics.append({
-                "label": "5h 窗口",
-                "used_pct": round(five_u, 1),
-                "reset": _human_reset(_reset("5h")),
-            })
-        week_u = _util("7d")
-        if week_u is not None:
-            metrics.append({
-                "label": "周窗口",
-                "used_pct": round(week_u, 1),
-                "reset": _human_reset(_reset("7d")),
-            })
-
-        out["plan"] = f"Claude {cred.get('sub','Pro').capitalize()}" if cred.get("sub") else "Claude Pro"
-        out["metrics"] = metrics
-        out["status"] = "ok"
-        out["detail"] = "实时" if metrics else "无用量 header"
-    except Exception as e:
-        out["detail"] = f"{type(e).__name__}"
-    return out
+_CLAUDE_TTL = 900
 
 
 def probe_claude() -> dict:
-    """Claude Pro 用量,带封号风险防护:
-    - 层1: 15分钟缓存(后台定时器即便每分钟跑,Claude 也最多15分钟真发一次)
-    - 层3: 出口国家漂移检测(Clash切节点换国家 → 跳过本轮,避免短时间跨国)
-    强制刷新(展开面板)时跳过层1缓存,但层3漂移检测仍生效。"""
-    forced = os.environ.get("NOTCHQUOTA_FORCE") == "1"
-
-    # 层1: 缓存(非强制刷新时)
-    if not forced:
-        try:
-            if os.path.exists(_CLAUDE_CACHE):
-                age = _now() - os.path.getmtime(_CLAUDE_CACHE)
-                if age < _CLAUDE_TTL:
-                    d = json.load(open(_CLAUDE_CACHE))
-                    if d.get("status") == "ok":
-                        d["detail"] = f"缓存{int(age/60)}m"
-                        return d
-        except Exception:
-            pass
-
-    # 层3: 出口漂移检测 — 国家变化则跳过,返回上次缓存
-    cur_country = _claude_get_country()
-    last_country = _claude_last_country()
-    if cur_country and last_country and cur_country != last_country:
-        # 出口漂移:返回缓存(如果有),否则报状态,绝不发请求
-        try:
-            if os.path.exists(_CLAUDE_CACHE):
-                d = json.load(open(_CLAUDE_CACHE))
-                if d.get("status") == "ok":
-                    d["detail"] = f"出口变化({last_country}→{cur_country}),已跳过"
-                    return d
-        except Exception:
-            pass
-        return {
-            "id": "claude", "name": "Claude", "plan": "Claude Pro",
-            "status": "error", "detail": f"出口变化,已跳过({last_country}→{cur_country})",
-            "metrics": [], "url": "https://claude.ai/new#settings/usage",
-        }
-
-    # 真正发请求
-    result = _probe_claude_fresh()
-    # 记录本次出口国家(仅成功时更新,避免临时网络抖动污染基线)
-    if result.get("status") == "ok" and cur_country:
-        _claude_save_country(cur_country)
-        # 写缓存(供层1 和层3 跳过时返回)
+    """Read Claude Code's subscription usage without sending a model request."""
+    import urllib.request, urllib.error
+    out = dict(id="claude", name="Claude", plan="Claude", status="error", detail="",
+               metrics=[], url="https://claude.ai/settings/usage")
+    try:
+        if os.environ.get("NOTCHQUOTA_FORCE") != "1" and os.path.exists(_CLAUDE_CACHE):
+            stamp = os.path.getmtime(_CLAUDE_CACHE)
+            if _now() - stamp < _CLAUDE_TTL:
+                try:
+                    with open(_CLAUDE_CACHE) as cache:
+                        cached = json.load(cache)
+                    if cached.get("status") == "ok":
+                        cached.setdefault("sampledAt", stamp)
+                        return cached
+                except (OSError, ValueError):
+                    pass
+        cred = _claude_get_token()
+        if not cred.get("token"):
+            out["detail"] = "未登录 Claude Code"
+            return out
+        req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage", headers={
+            "Authorization": "Bearer " + cred["token"], "anthropic-beta": "oauth-2025-04-20",
+        })
+        with urllib.request.urlopen(req, timeout=15) as response:
+            data = json.load(response)
+        for key, label in [("five_hour", "5h 窗口"), ("seven_day", "周窗口")]:
+            window = data.get(key) or {}
+            if window.get("utilization") is None:
+                continue
+            raw = window.get("resets_at")
+            reset = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp() if raw else 0
+            out["metrics"].append(dict(label=label, used_pct=float(window["utilization"]),
+                                       reset_at=reset, reset=_human_reset(reset)))
+        if not out["metrics"]:
+            out["detail"] = "账户未返回额度窗口"
+            return out
+        out.update(status="ok", detail="实时", sampledAt=_now(), plan=cred.get("sub") or "Claude")
         try:
             os.makedirs(os.path.dirname(_CLAUDE_CACHE), exist_ok=True)
-            json.dump(result, open(_CLAUDE_CACHE, "w"), ensure_ascii=False)
-        except Exception:
+            with open(_CLAUDE_CACHE, "w") as cache:
+                json.dump(out, cache)
+        except OSError:
             pass
-    return result
+    except urllib.error.HTTPError as error:
+        out["detail"] = "请在 Claude Code 重新登录" if error.code == 401 else f"HTTP {error.code}"
+    except Exception as error:
+        out["detail"] = type(error).__name__
+    return out
 
 
 # ─────────────────────── API key 来源 ───────────────────────
@@ -644,7 +502,7 @@ def probe_hermes() -> dict:
             pct = L.get("percentage", 0)
             reset_epoch = (L.get("nextResetTime") or 0) / 1000
             reset_str = _human_reset(reset_epoch)
-            entry = {"used_pct": float(pct), "reset": reset_str}
+            entry = {"used_pct": float(pct), "reset": reset_str, "reset_at": reset_epoch}
             if unit == 3:
                 five_h = entry
             elif unit == 6:
@@ -740,6 +598,7 @@ def probe_kimi() -> dict:
             metrics.append({
                 "label": "5h 窗口",
                 "used_pct": _pct(detail),
+                "reset_at": _kimi_parse_reset(detail.get("resetTime", "")),
                 "reset": _human_reset(_kimi_parse_reset(detail.get("resetTime", ""))),
             })
             break  # 只取第一个(实测只有一个 5h 窗口)
@@ -749,6 +608,7 @@ def probe_kimi() -> dict:
             metrics.append({
                 "label": "周窗口",
                 "used_pct": _pct(usage),
+                "reset_at": _kimi_parse_reset(usage.get("resetTime", "")),
                 "reset": _human_reset(_kimi_parse_reset(usage.get("resetTime", ""))),
             })
 
@@ -865,6 +725,7 @@ def _go_parse_usage(html: str) -> list[dict] | None:
         windows[label] = {
             "used_pct": round(pct, 1),
             "reset": _human_reset(time.time() + reset_sec) if reset_sec else "",
+            "reset_at": time.time() + reset_sec if reset_sec else 0,
         }
     if not windows:
         return None
@@ -881,7 +742,7 @@ def probe_opencode_go() -> dict:
     out = {
         "id": "opencode-go", "name": "OpenCode Go", "plan": "Go",
         "status": "error", "detail": "", "metrics": [],
-        "url": "https://opencode.ai/workspace/wrk_01KEN93SBGJZ26F7NWJRHFX29K/go",
+        "url": "https://opencode.ai/",
     }
     config = _go_read_config()
     workspace_id = config.get("workspaceId") or os.environ.get("OPENCODE_GO_WORKSPACE_ID", "")
@@ -897,6 +758,7 @@ def probe_opencode_go() -> dict:
     import urllib.request, urllib.error
     try:
         url = f"https://opencode.ai/workspace/{workspace_id}/go"
+        out["url"] = url
         req = urllib.request.Request(
             url,
             headers={
@@ -1011,6 +873,7 @@ def _cursor_metrics_from_usage(data: dict) -> list:
         metric = {"label": label, "used_pct": round(used_pct, 1)}
         if reset:
             metric["reset"] = reset
+            metric["reset_at"] = cycle_end
         metrics.append(metric)
 
     # 按需消费是独立的付费上限，不能与上面的套餐配额合并。
@@ -1111,6 +974,7 @@ def probe_cursor() -> dict:
                     if (d.get("status") == "ok" and
                             d.get("_cache_version") == _CURSOR_CACHE_VERSION):
                         d.pop("_cache_version", None)
+                        d.setdefault("sampledAt", _now() - age)
                         d["detail"] = f"缓存{int(age/60)}m"
                         return d
         except Exception:
@@ -1118,6 +982,7 @@ def probe_cursor() -> dict:
 
     result = _probe_cursor_fresh()
     if result.get("status") == "ok":
+        result["sampledAt"] = _now()
         try:
             os.makedirs(os.path.dirname(_CURSOR_CACHE), exist_ok=True)
             cached = dict(result)
@@ -1130,8 +995,24 @@ def probe_cursor() -> dict:
 
 
 def main():
-    result = [probe_codex(), probe_claude(), probe_hermes(), probe_kimi(),
-              probe_deepseek(), probe_opencode_go(), probe_cursor()]
+    from concurrent.futures import ThreadPoolExecutor
+    providers = [("codex", probe_codex), ("claude", probe_claude), ("hermes", probe_hermes),
+                 ("kimi", probe_kimi), ("deepseek", probe_deepseek),
+                 ("opencode-go", probe_opencode_go), ("cursor", probe_cursor)]
+
+    def collect(provider):
+        key, read = provider
+        try:
+            result = read()
+            if result.get("status") == "ok":
+                result.setdefault("sampledAt", _now())
+            return result
+        except Exception as error:
+            return dict(id=key, name=key, plan="", status="error", metrics=[], url="",
+                        detail=f"采集失败 · {type(error).__name__}")
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        result = list(pool.map(collect, providers))
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

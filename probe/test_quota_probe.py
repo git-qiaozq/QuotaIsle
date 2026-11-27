@@ -82,8 +82,8 @@ class CursorUsageParsingTests(unittest.TestCase):
         })
 
         self.assertEqual(metrics, [
-            {"label": "Cursor 模型", "used_pct": 1.2, "reset": "1d0h"},
-            {"label": "其他模型", "used_pct": 20.8, "reset": "1d0h"},
+            {"label": "Cursor 模型", "used_pct": 1.2, "reset": "1d0h", "reset_at": 1086400},
+            {"label": "其他模型", "used_pct": 20.8, "reset": "1d0h", "reset_at": 1086400},
             {"label": "按需消费", "text": "$0.00 / $5.00"},
         ])
 
