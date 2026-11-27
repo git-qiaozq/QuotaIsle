@@ -115,7 +115,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         quitHint.frame = NSRect(x: 0, y: 12, width: sideW, height: quitHint.frame.height)
 
         // ── 关于信息卡:版本 / 作者 / 源码,垂直居中于副标题与退出按钮之间的空白区 ──
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0"
         let infoCard = makeInfoCard(width: sideW - 32, version: version)
         let emptyTop = subLbl.frame.minY
         let emptyBottom = quitBtn.frame.maxY
@@ -144,7 +144,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         visibleTitle.sizeToFit()
         visibleTitle.frame.origin = NSPoint(x: contentX + pad + 2, y: H - 36)
 
-        let visibleHint = NSTextField(labelWithString: "选择刘海面板里展示的服务,拖动排序")
+        let visibleHint = NSTextField(labelWithString: "拖动调整平台顺序，开关控制悬停面板")
         visibleHint.font = .systemFont(ofSize: 10)
         visibleHint.textColor = NSColor(white: 0.48, alpha: 1)
         visibleHint.sizeToFit()

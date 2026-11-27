@@ -119,5 +119,27 @@ class CursorUsageParsingTests(unittest.TestCase):
                              quota_probe._CURSOR_CACHE_VERSION)
 
 
+class ClaudeUsageTests(unittest.TestCase):
+    def test_read_only_usage_and_absolute_reset(self):
+        import io
+        from urllib import request
+        body = {"five_hour": {"utilization": 82, "resets_at": "2026-11-28T01:00:00Z"},
+                "seven_day": {"utilization": 0, "resets_at": None}}
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(quota_probe, "_CLAUDE_CACHE", os.path.join(folder, "cache")), \
+                mock.patch.object(quota_probe, "_claude_get_token", return_value={"token": "test"}), \
+                mock.patch.object(request, "urlopen", return_value=io.BytesIO(json.dumps(body).encode())) as read:
+            result = quota_probe.probe_claude()
+            cached = quota_probe.probe_claude()
+        req = read.call_args.args[0]
+        self.assertEqual(req.get_method(), "GET")
+        self.assertTrue(req.full_url.endswith("/api/oauth/usage"))
+        self.assertEqual(read.call_count, 1)
+        self.assertEqual(result["metrics"][0]["used_pct"], 82)
+        self.assertGreater(result["metrics"][0]["reset_at"], 0)
+        self.assertEqual(result["metrics"][1]["used_pct"], 0)
+        self.assertEqual(cached["sampledAt"], result["sampledAt"])
+
+
 if __name__ == "__main__":
     unittest.main()

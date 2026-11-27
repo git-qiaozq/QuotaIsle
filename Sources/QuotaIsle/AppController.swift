@@ -143,6 +143,19 @@ final class AppController: NSObject, NSApplicationDelegate {
         return false
     }
 
+    #if QUOTA_LIVE_ACTIVITIES
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if #available(macOS 27.3, *), menuBar?.store.activityID != nil {
+            Task { @MainActor in
+                await QuotaActivityController.shared.finishForQuit()
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        }
+        return .terminateNow
+    }
+    #endif
+
     // ── app 退出时移除观察者 ──
     func applicationWillTerminate(_ notification: Notification) {
         NotificationCenter.default.removeObserver(self)
@@ -503,7 +516,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func refresh(force: Bool = false) {
-        guard !isRefreshing else { return }
+        guard !isRefreshing, !isPaused else { return }
         isRefreshing = true
         menuBar?.store.refreshing = true
         QuotaFetcher.fetch(force: force) { [weak self] svcs in

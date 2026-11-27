@@ -231,7 +231,11 @@ def probe_codex() -> dict:
 
     # 层2: 退避中 — 优先返回上次成功缓存(保持 UI 不被打断),只有完全没有缓存时才显示橙色提示
     in_backoff = fails >= _CODEX_FAIL_THRESHOLD
-    if in_backoff and not forced and _now() - os.path.getmtime(_CODEX_FAIL_FILE) < _CODEX_BACKOFF_TTL:
+    try:
+        recently_failed = in_backoff and _now() - os.path.getmtime(_CODEX_FAIL_FILE) < _CODEX_BACKOFF_TTL
+    except FileNotFoundError:
+        recently_failed = False
+    if recently_failed and not forced:
         cached = _codex_cached_result("节点不通,显示上次结果")
         if cached:
             return cached

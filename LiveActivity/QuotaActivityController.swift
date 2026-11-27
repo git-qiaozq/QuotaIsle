@@ -106,6 +106,12 @@ final class QuotaActivityController {
         store?.activityMessage = nil
     }
 
+    func finishForQuit() async {
+        let session = current
+        clear()
+        if let session { await session.end(nil, dismissalPolicy: .immediate) }
+    }
+
     func stop() {
         let session = current
         clear()

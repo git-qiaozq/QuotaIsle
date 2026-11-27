@@ -28,7 +28,7 @@ final class MenuBarController: NSObject {
         }
         #endif
         let view = MenuDashboard(store: store, refresh: refresh, settings: { [weak self] in
-            self?.popover.performClose(nil)
+            self?.popover.close()
             SettingsWindowController.shared.show()
         }, follow: follow, stop: {
             #if QUOTA_LIVE_ACTIVITIES
@@ -40,7 +40,7 @@ final class MenuBarController: NSObject {
     }
 
     @objc private func toggle() {
-        if popover.isShown { popover.performClose(nil) } else { show() }
+        if popover.isShown { popover.close() } else { show() }
     }
 
     func show() {

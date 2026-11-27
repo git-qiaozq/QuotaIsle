@@ -36,7 +36,6 @@ struct QuotaReading: Identifiable {
 final class MenuQuotaStore: ObservableObject {
     @Published var rows: [PlatformRow] = QuotaDisplayPreferences.orderedCards.map { PlatformRow(id: $0.id, name: $0.name) }
     @Published var refreshing = false
-    @Published var lastAttempt: Date?
     @Published var activityID: String?
     @Published var activityMessage: String?
     func apply(_ results: [QuotaService], at now: Date = Date()) {
@@ -57,7 +56,6 @@ final class MenuQuotaStore: ObservableObject {
             }
             return row
         }
-        lastAttempt = now
         refreshing = false
     }
     func reorder() {
@@ -102,7 +100,8 @@ struct MenuDashboard: View {
                                     Text(reading.label).foregroundStyle(.secondary)
                                     Spacer()
                                     if let reset = reading.resetsAt {
-                                        Text(reset, style: .time).help(reset.formatted() + " 重置").accessibilityLabel("重置时间 \(reset.formatted())")
+                                        Text(reset > Date() ? reset.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)) + "重置" : "待更新")
+                                            .foregroundStyle(.secondary).help(reset.formatted() + " 重置")
                                     } else if let reset = reading.legacyReset, !reset.isEmpty {
                                         Text(reset).foregroundStyle(.secondary)
                                     }

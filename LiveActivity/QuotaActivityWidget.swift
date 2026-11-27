@@ -48,9 +48,10 @@ struct QuotaActivityWidget: Widget {
             Text("上次采集 \(context.state.sampledAt.formatted(date: .abbreviated, time: .shortened))").font(.caption)
         }
         if let reset = context.state.resetsAt, reset > Date() {
+            let start = min(Date(), reset)
             HStack {
                 Text("距重置")
-                Text(timerInterval: Date()...reset, countsDown: true).monospacedDigit()
+                Text(timerInterval: start...reset, countsDown: true).monospacedDigit()
             }.font(.caption)
         }
     }

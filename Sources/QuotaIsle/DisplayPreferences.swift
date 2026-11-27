@@ -54,7 +54,13 @@ enum QuotaDisplayPreferences {
 
     static var triggerMode: QuotaTriggerMode {
         get {
-            QuotaTriggerMode(rawValue: UserDefaults.standard.string(forKey: triggerModeKey) ?? "") ?? .menuBar
+            let defaults = UserDefaults.standard
+            if let value = defaults.string(forKey: triggerModeKey), let mode = QuotaTriggerMode(rawValue: value) {
+                return mode
+            }
+            if let value = defaults.string(forKey: "quotaTriggerMode"), let legacy = QuotaTriggerMode(rawValue: value),
+               legacy == .topLeftCorner || legacy == .topRightCorner { return legacy }
+            return .menuBar
         }
         set {
             guard newValue != triggerMode else { return }
