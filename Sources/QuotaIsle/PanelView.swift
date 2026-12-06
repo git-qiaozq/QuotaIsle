@@ -11,6 +11,7 @@ final class PanelView: NSView {
     // 顶部留给刘海融合的空白高度;角落触发模式下为 0
     var notchInset: CGFloat {
         didSet {
+            layer?.backgroundColor = NSColor(white: notchInset > 0 ? 0 : 0.04, alpha: 1).cgColor
             stack.edgeInsets = NSEdgeInsets(top: notchInset + 14,
                                             left: 16, bottom: 16, right: 16)
         }
@@ -42,6 +43,57 @@ final class PanelView: NSView {
         ])
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    var isAnimatingIsland: Bool { layer?.mask != nil }
+
+    func animateIslandMask(capsule: NSSize, opening: Bool, completion: @escaping () -> Void) {
+        guard let shell = layer else { completion(); return }
+        let full = bounds.size
+        let compact = NSSize(width: min(capsule.width, full.width), height: min(capsule.height, full.height))
+        let visible = shell.mask?.presentation()
+        if shell.mask != nil, visible == nil { completion(); return }  // 在首帧绘制前已折返
+        let start = visible?.bounds.size ?? (opening ? compact : full)
+        let startRadius = visible?.cornerRadius ?? (opening ? compact.height / 2 : shell.cornerRadius)
+        let end = opening ? full : compact
+        let endRadius = opening ? shell.cornerRadius : compact.height / 2
+        let mask = shell.mask ?? CALayer()
+
+        // 上沿钉在胶囊上沿。只改变可见轮廓，里面的卡片一直按最终尺寸排版。
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock(completion)
+        mask.removeAllAnimations()
+        mask.anchorPoint = CGPoint(x: 0.5, y: isFlipped ? 0 : 1)
+        mask.position = CGPoint(x: bounds.midX, y: isFlipped ? bounds.minY : bounds.maxY)
+        mask.bounds = CGRect(origin: .zero, size: end)
+        mask.backgroundColor = NSColor.black.cgColor
+        mask.cornerRadius = endRadius
+        mask.contentsScale = shell.contentsScale
+        shell.mask = mask
+
+        let fast = CAMediaTimingFunction(controlPoints: 0.16, 0.85, 0.25, 1)
+        let slow = CAMediaTimingFunction(controlPoints: 0.42, 0, 0.35, 1)
+        func animate(_ key: String, from: CGFloat, to: CGFloat, curve: CAMediaTimingFunction) {
+            let animation = CABasicAnimation(keyPath: key)
+            animation.fromValue = from
+            animation.toValue = to
+            animation.duration = opening ? 0.36 : 0.24
+            animation.timingFunction = curve
+            mask.add(animation, forKey: key)
+        }
+        animate("bounds.size.width", from: start.width, to: end.width, curve: opening ? fast : slow)
+        animate("bounds.size.height", from: start.height, to: end.height, curve: opening ? slow : fast)
+        animate("cornerRadius", from: startRadius, to: endRadius, curve: .init(name: .easeInEaseOut))
+        CATransaction.commit()
+    }
+
+    func clearIslandMask() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.mask?.removeAllAnimations()
+        layer?.mask = nil
+        CATransaction.commit()
+    }
 
     func render(_ services: [QuotaService], updated: Date, emptyMessage: String = "无法读取数据（probe 脚本未返回）") {
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }

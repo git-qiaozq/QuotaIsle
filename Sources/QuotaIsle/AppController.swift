@@ -29,30 +29,27 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var notchHotRect: NSRect = .zero        // 收起态刘海热区矩形
     private var currentTargetFrame: NSRect?         // 展开后面板目标矩形
     private var pollTimer: Timer?
+    private var pendingPanelRefresh = false
 
     private let panelWidth: CGFloat = 350
     private let hideInset: CGFloat = 8             // 收起时藏到屏幕顶外的余量
     private let closeDelay: TimeInterval = 0.0     // 鼠标移出后立即收起(0延迟,下一tick执行避免过渡抖动)
 
-    // ── 本机真实刘海几何(动态读取,换机器也对) ──
-    private struct NotchGeom {
-        let left: CGFloat; let right: CGFloat; let height: CGFloat
-        var center: CGFloat { (left + right) / 2 }
-        var width: CGFloat { right - left }
+    private func cameraBand(on screen: NSScreen) -> NSRect? {
+        guard let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea,
+              !left.isEmpty, !right.isEmpty, right.minX > left.maxX else { return nil }
+        return NSRect(x: left.maxX, y: left.minY, width: right.minX - left.maxX, height: left.height)
     }
 
-
-    private func notchGeom(_ screen: NSScreen) -> NotchGeom {
-        let sf = screen.frame
-        let g: NotchGeom
-        if let l = screen.auxiliaryTopLeftArea, let r = screen.auxiliaryTopRightArea {
-            g = NotchGeom(left: l.maxX, right: r.minX, height: l.height)
-        } else {
-            // 无刘海:顶部正中造一个假刘海区
-            let w: CGFloat = 200
-            g = NotchGeom(left: sf.midX - w / 2, right: sf.midX + w / 2, height: 0)
+    private func islandCapsule(on screen: NSScreen) -> NSRect {
+        if var band = cameraBand(on: screen) {
+            // AppKit 给出含顶部留白的保留区。胶囊贴其下沿，约占区高的 4/5。
+            let scale = screen.backingScaleFactor
+            band.size.height = (band.height * 0.8 * scale).rounded() / scale
+            return band
         }
-        return g
+        // 普通显示器沿用中央热区，在菜单栏内给展开动画一个虚拟胶囊。
+        return NSRect(x: screen.frame.midX - 28, y: screen.frame.maxY - 26, width: 56, height: 20)
     }
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -195,9 +192,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         let sf = screen.frame
         switch QuotaDisplayPreferences.triggerMode {
         case .notch:
-            let g = notchGeom(screen)
-            let height = max(g.height, 10)
-            return NSRect(x: g.left, y: sf.maxY - height, width: g.width, height: height)
+            return cameraBand(on: screen) ?? NSRect(x: sf.midX - 100, y: sf.maxY - 10, width: 200, height: 10)
         case .topLeftCorner:
             let s: CGFloat = 16
             return NSRect(x: sf.minX, y: sf.maxY - s, width: s, height: s)
@@ -286,8 +281,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     // ── 面板:初始不加入显示列表,屏幕外坐标只用于展开/收起动画 ──
     private func setupPanel(screen: NSScreen) {
         let sf = screen.frame
-        let g = notchGeom(screen)
-        let rect = NSRect(x: g.center - panelWidth / 2,
+        let rect = NSRect(x: sf.midX - panelWidth / 2,
                           y: sf.maxY + hideInset,
                           width: panelWidth, height: 400)
         panelWindow = NotchWindow(contentRect: rect, styleMask: .borderless,
@@ -297,22 +291,10 @@ final class AppController: NSObject, NSApplicationDelegate {
         panelWindow.isOpaque = false
         panelWindow.hasShadow = true
         panelWindow.isMovable = false
-        // 自定义阴影:四边都有投影形成自然边界,但顶部投影会被刘海实体遮挡
-        // (窗口顶部紧贴屏幕顶,顶部阴影被刘海盖住 → 不会出现割裂白线)
-        if let cl = panelWindow.contentView?.layer {
-            cl.shadowColor = NSColor.black.cgColor
-            cl.shadowOpacity = 0.45
-            cl.shadowRadius = 12
-            cl.shadowOffset = NSSize(width: 0, height: -4)
-        }
         panelWindow.collectionBehavior = [.canJoinAllSpaces, .transient, .fullScreenAuxiliary, .ignoresCycle]
         panelWindow.animationBehavior = .none   // 显隐由自定义动画负责,orderOut 不再追加系统动画
 
-        // notchInset = 刘海高度 → 顶部留出刘海融合区,内容沉到刘海底边以下
-        panelView = PanelView(
-            onClickURL: { [weak self] url in self?.openURL(url) },
-            notchInset: g.height
-        )
+        panelView = PanelView(onClickURL: { [weak self] url in self?.openURL(url) })
         #if QUOTA_LIVE_ACTIVITIES
         if let activityWindow { panelView.openActivityDetails = { [weak activityWindow] in activityWindow?.show() } }
         #endif
@@ -327,67 +309,43 @@ final class AppController: NSObject, NSApplicationDelegate {
         container.addSubview(panelView)
         panelWindow.contentView = container
         panelWindow.alphaValue = 1
-        debugLog("SETUP screen.frame=\(screen.frame) visibleFrame=\(screen.visibleFrame) notch=\(g.left),\(g.right) h=\(g.height) panelW=\(panelWidth)")
+        debugLog("SETUP screen=\(sf) visibleFrame=\(screen.visibleFrame) panelW=\(panelWidth)")
     }
 
-    // ── 展开:面板顶部顶到屏幕顶(包裹刘海),从顶外下滑 ──
     private func openPanel() {
         cancelClose()
         guard !isOpen, let screen = triggerScreen else { return }
         isOpen = true
         animationGeneration += 1
-        let gen = animationGeneration
         let sf = screen.frame
-        let g = notchGeom(screen)
-
-        renderPanel()
-        // 刘海模式:顶部留出刘海融合区并水平居中包裹刘海
-        // 角落模式:无融合区,面板贴屏幕对应侧缘并多出 1pt,把边缘边线推出可视区
-        // (与角落热区连成一片,光标贴边下移不脱开)
+        let capsule = islandCapsule(on: screen)
         let corner = cornerMode
         openedCorner = corner
-        panelView.notchInset = corner != nil ? 0 : g.height
+        panelView.notchInset = corner == nil ? capsule.height : 0
+        renderPanel()
         let targetX: CGFloat
         switch corner {
         case .right: targetX = sf.maxX - panelWidth + 1
         case .left:  targetX = sf.minX - 1
-        case nil:    targetX = g.center - panelWidth / 2
+        case nil:    targetX = capsule.midX - panelWidth / 2
         }
         // fittingSize 已含 notchInset → 总高度 = 刘海融合区 + 内容
         let totalH = panelView.fittingSize.height
-        // 目标:顶部超出屏幕顶 2pt,刚好盖住那条 1px 边线,不浪费可视空间
-        let target = NSRect(x: targetX,
-                            y: sf.maxY - totalH + 2,
-                            width: panelWidth, height: totalH)
+        let top = corner == nil ? capsule.maxY : sf.maxY + 2
+        let target = NSRect(x: targetX, y: top - totalH, width: panelWidth, height: totalH)
         currentTargetFrame = target
-        debugLog("OPEN totalH=\(totalH) target=\(target.origin.x),\(target.origin.y) \(target.width)x\(target.height) | topY=\(target.origin.y+target.height) sfMaxY=\(sf.maxY) actualBefore=\(panelWindow.frame)")
-
+        debugLog("OPEN target=\(target) capsule=\(capsule)")
+        panelWindow.setFrame(target, display: false)
         if let corner {
-            // 窗口直接就位,内容层从角落辐射放大(见 playRadiateFromCorner)
-            panelWindow.setFrame(target, display: false)
+            panelView.clearIslandMask()
+            panelWindow.hasShadow = true
             playRadiateFromCorner(corner)
         } else {
-            // 起始:完全藏在屏幕顶外
-            let start = NSRect(x: target.origin.x, y: sf.maxY + hideInset,
-                               width: panelWidth, height: totalH)
-            panelWindow.setFrame(start, display: false)
-            resetRadiateState()   // 清掉可能未完成的角落动画残留
-            panelWindow.orderFrontRegardless()
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.32
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                panelWindow.animator().setFrame(target, display: true)
-            }, completionHandler: { [weak self] in
-                Task { @MainActor in
-                    guard let self = self, self.isOpen, gen == self.animationGeneration else { return }
-                    self.debugLog("OPENED actualFrame=\(self.panelWindow.frame) topY=\(self.panelWindow.frame.maxY)")
-                    self.startPolling()   // 展开完成后启动兜底轮询
-                }
-            })
+            resetRadiateState()
+            animateIsland(capsule.size, opening: true)
         }
     }
 
-    // ── 收起:滑回屏幕顶外(藏到刘海后) / 缩回角落 ──
     private func closePanel() {
         guard isOpen else { return }
         isOpen = false
@@ -399,11 +357,9 @@ final class AppController: NSObject, NSApplicationDelegate {
             panelWindow.orderOut(nil)
             return
         }
-        let sf = screen.frame
-        let cur = panelWindow.frame
-        let hidden = NSRect(x: cur.origin.x, y: sf.maxY + hideInset,
-                            width: cur.width, height: cur.height)
         if let corner = openedCorner {
+            let cur = panelWindow.frame
+            let hidden = NSRect(x: cur.minX, y: screen.frame.maxY + hideInset, width: cur.width, height: cur.height)
             // 缩回角落 + 淡出(显式动画:AppKit 的 layer-backed 视图不支持隐式动画)
             guard let layer = panelWindow.contentView?.layer else {
                 panelWindow.orderOut(nil)
@@ -445,17 +401,33 @@ final class AppController: NSObject, NSApplicationDelegate {
                 self.panelWindow.setFrame(hidden, display: false)
             }
         } else {
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.24
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
-                panelWindow.animator().setFrame(hidden, display: true)
-            }, completionHandler: { [weak self] in
-                Task { @MainActor in
-                    guard let self = self, !self.isOpen, gen == self.animationGeneration else { return }
-                    self.panelWindow.orderOut(nil)
-                }
-            })
+            animateIsland(islandCapsule(on: screen).size, opening: false)
         }
+    }
+
+    private func animateIsland(_ capsule: NSSize, opening: Bool) {
+        let generation = animationGeneration
+        let finish = { [weak self] in
+            guard let self, self.animationGeneration == generation else { return }
+            if !opening { self.panelWindow.orderOut(nil) }
+            self.panelView.clearIslandMask()
+            self.panelWindow.hasShadow = true
+            if opening {
+                self.panelWindow.invalidateShadow()
+                if self.pendingPanelRefresh { self.renderPanel(updateFrame: true) }
+                self.startPolling()
+            }
+        }
+
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            if opening { panelWindow.orderFrontRegardless() }
+            finish()
+            return
+        }
+        panelWindow.hasShadow = false
+        panelWindow.contentView?.layoutSubtreeIfNeeded()
+        panelView.animateIslandMask(capsule: capsule, opening: opening, completion: finish)
+        if opening { panelWindow.orderFrontRegardless() }
     }
 
     // ── 角落辐射动画 ──
@@ -548,10 +520,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     // ── 光标是否还在「刘海热区 ∪ 面板」连续活跃区内 ──
     private func isCursorInActiveArea() -> Bool {
         let p = NSEvent.mouseLocation
-        var active = notchHotRect
-        if let t = currentTargetFrame { active = active.union(t) }
-        active = active.insetBy(dx: -3, dy: -3)   // 容错:四周膨胀 3pt
-        return active.contains(p)
+        if notchHotRect.insetBy(dx: -3, dy: -3).contains(p) { return true }
+        return currentTargetFrame?.insetBy(dx: -3, dy: -3).contains(p) ?? false
     }
 
     // ── 鼠标可能离开 → 查光标实际位置决定收不收 ──
@@ -625,7 +595,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         hotZone?.orderOut(nil)
         hotZone = nil
         if cornerMode == nil {
-            triggerScreen = NSScreen.screens.first { $0.auxiliaryTopLeftArea != nil && $0.auxiliaryTopRightArea != nil } ?? NSScreen.main
+            triggerScreen = NSScreen.screens.first { cameraBand(on: $0) != nil } ?? NSScreen.main
         } else {
             triggerScreen = NSScreen.main
         }
@@ -635,6 +605,11 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func renderPanel(updateFrame: Bool = false) {
+        if updateFrame, panelView.isAnimatingIsland {
+            pendingPanelRefresh = true
+            return
+        }
+        pendingPanelRefresh = false
         let visible = QuotaDisplayPreferences.visibleServices(from: services)
         let emptyMessage = services.isEmpty
             ? "无法读取数据（probe 脚本未返回）"
@@ -643,6 +618,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
         guard updateFrame, isOpen, let target = currentTargetFrame else { return }
         let newHeight = panelView.fittingSize.height
+        guard newHeight != target.height else { return }
         let newFrame = NSRect(x: target.origin.x,
                               y: target.maxY - newHeight,
                               width: target.width,
