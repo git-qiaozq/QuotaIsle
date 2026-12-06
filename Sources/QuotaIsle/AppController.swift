@@ -46,11 +46,12 @@ final class AppController: NSObject, NSApplicationDelegate {
             let scale = screen.backingScaleFactor
             var resting = band
             resting.size.height = (band.height * 0.8 * scale).rounded() / scale
-            // 系统胶囊悬停时以中心放大到约一个保留区高。四周多盖 2 pt，包含圆角抗锯齿边缘。
+            // 按系统胶囊的悬停宽度留出两侧余量，上沿从静止位置上移 5 pt。
             let dy = (band.height - resting.height) / 2
             let dx = dy * resting.width / resting.height
-            let margin = min(2, dy)
-            let hovered = resting.insetBy(dx: -(dx + margin), dy: -(dy + margin))
+            let horizontalOutset = dx + min(2, dy)
+            let lift = min(5, band.maxY - resting.maxY)
+            let hovered = resting.insetBy(dx: -horizontalOutset, dy: -lift)
             return (resting, screen.backingAlignedRect(hovered, options: .alignAllEdgesOutward))
         }
         let fallback = NSRect(x: screen.frame.midX - 28, y: screen.frame.maxY - 26, width: 56, height: 20)
