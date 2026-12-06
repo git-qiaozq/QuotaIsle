@@ -41,15 +41,20 @@ final class AppController: NSObject, NSApplicationDelegate {
         return NSRect(x: left.maxX, y: left.minY, width: right.minX - left.maxX, height: left.height)
     }
 
-    private func islandCapsule(on screen: NSScreen) -> NSRect {
-        if var band = cameraBand(on: screen) {
-            // AppKit 给出含顶部留白的保留区。胶囊贴其下沿，约占区高的 4/5。
+    private func islandCapsules(on screen: NSScreen) -> (resting: NSRect, hovered: NSRect) {
+        if let band = cameraBand(on: screen) {
             let scale = screen.backingScaleFactor
-            band.size.height = (band.height * 0.8 * scale).rounded() / scale
-            return band
+            var resting = band
+            resting.size.height = (band.height * 0.8 * scale).rounded() / scale
+            // 系统胶囊悬停时以中心放大到约一个保留区高。四周多盖 2 pt，包含圆角抗锯齿边缘。
+            let dy = (band.height - resting.height) / 2
+            let dx = dy * resting.width / resting.height
+            let margin = min(2, dy)
+            let hovered = resting.insetBy(dx: -(dx + margin), dy: -(dy + margin))
+            return (resting, screen.backingAlignedRect(hovered, options: .alignAllEdgesOutward))
         }
-        // 普通显示器沿用中央热区，在菜单栏内给展开动画一个虚拟胶囊。
-        return NSRect(x: screen.frame.midX - 28, y: screen.frame.maxY - 26, width: 56, height: 20)
+        let fallback = NSRect(x: screen.frame.midX - 28, y: screen.frame.maxY - 26, width: 56, height: 20)
+        return (fallback, fallback)
     }
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -318,10 +323,11 @@ final class AppController: NSObject, NSApplicationDelegate {
         isOpen = true
         animationGeneration += 1
         let sf = screen.frame
-        let capsule = islandCapsule(on: screen)
+        let island = islandCapsules(on: screen)
+        let capsule = island.hovered
         let corner = cornerMode
         openedCorner = corner
-        panelView.notchInset = corner == nil ? capsule.height : 0
+        panelView.notchInset = corner == nil ? island.resting.height : 0
         renderPanel()
         let targetX: CGFloat
         switch corner {
@@ -342,7 +348,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             playRadiateFromCorner(corner)
         } else {
             resetRadiateState()
-            animateIsland(capsule.size, opening: true)
+            animateIsland(capsule, opening: true)
         }
     }
 
@@ -401,11 +407,11 @@ final class AppController: NSObject, NSApplicationDelegate {
                 self.panelWindow.setFrame(hidden, display: false)
             }
         } else {
-            animateIsland(islandCapsule(on: screen).size, opening: false)
+            animateIsland(islandCapsules(on: screen).resting, opening: false)
         }
     }
 
-    private func animateIsland(_ capsule: NSSize, opening: Bool) {
+    private func animateIsland(_ capsule: NSRect, opening: Bool) {
         let generation = animationGeneration
         let finish = { [weak self] in
             guard let self, self.animationGeneration == generation else { return }
@@ -426,7 +432,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
         panelWindow.hasShadow = false
         panelWindow.contentView?.layoutSubtreeIfNeeded()
-        panelView.animateIslandMask(capsule: capsule, opening: opening, completion: finish)
+        let compactRect = panelView.convert(panelWindow.convertFromScreen(capsule), from: nil)
+        panelView.animateIslandMask(capsule: compactRect, opening: opening, completion: finish)
         if opening { panelWindow.orderFrontRegardless() }
     }
 

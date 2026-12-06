@@ -46,7 +46,7 @@ final class PanelView: NSView {
 
     var isAnimatingIsland: Bool { layer?.mask != nil }
 
-    func animateIslandMask(capsule: NSSize, opening: Bool, completion: @escaping () -> Void) {
+    func animateIslandMask(capsule: NSRect, opening: Bool, completion: @escaping () -> Void) {
         guard let shell = layer else { completion(); return }
         let full = bounds.size
         let compact = NSSize(width: min(capsule.width, full.width), height: min(capsule.height, full.height))
@@ -56,15 +56,19 @@ final class PanelView: NSView {
         let startRadius = visible?.cornerRadius ?? (opening ? compact.height / 2 : shell.cornerRadius)
         let end = opening ? full : compact
         let endRadius = opening ? shell.cornerRadius : compact.height / 2
+        let panelTop = isFlipped ? bounds.minY : bounds.maxY
+        let capsuleTop = isFlipped ? capsule.minY : capsule.maxY
+        let startY = visible?.position.y ?? (opening ? capsuleTop : panelTop)
+        let endY = opening ? panelTop : capsuleTop
         let mask = shell.mask ?? CALayer()
 
-        // 上沿钉在胶囊上沿。只改变可见轮廓，里面的卡片一直按最终尺寸排版。
+        // 展开时覆盖放大的系统岛，收起时落回静止胶囊。卡片一直按最终尺寸排版。
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         CATransaction.setCompletionBlock(completion)
         mask.removeAllAnimations()
         mask.anchorPoint = CGPoint(x: 0.5, y: isFlipped ? 0 : 1)
-        mask.position = CGPoint(x: bounds.midX, y: isFlipped ? bounds.minY : bounds.maxY)
+        mask.position = CGPoint(x: bounds.midX, y: endY)
         mask.bounds = CGRect(origin: .zero, size: end)
         mask.backgroundColor = NSColor.black.cgColor
         mask.cornerRadius = endRadius
@@ -83,6 +87,7 @@ final class PanelView: NSView {
         }
         animate("bounds.size.width", from: start.width, to: end.width, curve: opening ? fast : slow)
         animate("bounds.size.height", from: start.height, to: end.height, curve: opening ? slow : fast)
+        if startY != endY { animate("position.y", from: startY, to: endY, curve: .init(name: .easeInEaseOut)) }
         animate("cornerRadius", from: startRadius, to: endRadius, curve: .init(name: .easeInEaseOut))
         CATransaction.commit()
     }
