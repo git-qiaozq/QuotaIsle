@@ -5,15 +5,14 @@ extension Notification.Name {
     static let quotaTriggerModeDidChange = Notification.Name("quotaTriggerModeDidChange")
 }
 
-// 面板触发方式:刘海悬停,或屏幕左上/右上角触发(类触发角)
 enum QuotaTriggerMode: String, CaseIterable {
-    case notch
+    case notch  // 已保存的灵动岛悬停选项
     case topLeftCorner
     case topRightCorner
 
     var displayName: String {
         switch self {
-        case .notch: return "刘海悬停"
+        case .notch: return "灵动岛悬停"
         case .topLeftCorner: return "左上角触发"
         case .topRightCorner: return "右上角触发"
         }
@@ -22,7 +21,7 @@ enum QuotaTriggerMode: String, CaseIterable {
     // 设置开关分段里的短标签(分段窄,省略"触发")
     var shortName: String {
         switch self {
-        case .notch: return "刘海悬停"
+        case .notch: return displayName
         case .topLeftCorner: return "左上角"
         case .topRightCorner: return "右上角"
         }

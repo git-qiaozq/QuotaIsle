@@ -1,6 +1,6 @@
 # QuotaIsle（额度岛）
 
-将指针移到 Mac 屏幕右上角，即可展开额度面板，查看已选平台的用量、余额和重置时间。移开指针即可收起。应用运行时，在访达里再次打开 QuotaIsle 即可进入设置，选择「刘海悬停」「左上角」或「右上角」，也可调整卡片顺序或设置开机启动。
+默认将指针移到 Mac 屏幕右上角，即可展开额度面板，查看已选平台的用量、余额和重置时间。在访达中再次打开运行中的 QuotaIsle 即可进入设置。选择「灵动岛悬停」后，指针在屏幕顶部中央连续停留 1 秒会展开面板，中途移开会取消计时。指针可以移进卡片操作，离开灵动岛和面板后会收起。「左上角」和「右上角」仍在指针移入时立即展开。
 
 ## 安装悬停版
 
@@ -13,7 +13,7 @@ cd QuotaIsle
 open ~/Applications/QuotaIsle.app
 ~~~
 
-脚本将签名的本机开发版本安装到用户的 Applications 目录，并将 Python 采集器打包进应用。也可以用脚本的第一个参数指定输出目录。登录项、配置和钥匙串沿用 NotchQuota 的标识，可以从原项目迁移。安装时请只运行一个版本。
+脚本将签名的本机开发版本安装到用户的 Applications 目录，并将 Python 采集器打包进应用。也可以用脚本的第一个参数指定输出目录。登录项、显示偏好和钥匙串沿用 NotchQuota 的标识。安装时请只运行一个版本。
 
 ## 平台配置
 
@@ -28,7 +28,9 @@ open ~/Applications/QuotaIsle.app
 | Cursor | Cursor 模型、其他模型、按需消费 | 本机 Cursor 登录 |
 | Antigravity | Gemini、Claude/GPT 的 5 小时与周额度 | 本机 Antigravity 桌面版或 agy CLI |
 
-三个 API Key 可放在 ~/.config/notchquota/keys.env，每行一个 KEY=VALUE，或使用原钥匙串服务 NotchQuota/zai、NotchQuota/kimi、NotchQuota/deepseek。OpenCode Go 从 ~/.config/notchquota/opencode_go.json 读取 workspaceId 和 authCookie。Antigravity 无需额外密钥，优先读取桌面版本地接口；桌面版退出后自动改用本机 agy CLI，由 CLI 刷新登录态并查询共享额度，无需保持桌面版运行。卡片显示 Gemini 与 Claude/GPT 共享额度池，未提供周额度时只显示 5 小时窗口。应用在本机查询各平台，每分钟安排采集，按平台缓存并在锁屏或睡眠时暂停。悬停展开时显示最近一轮的采集结果。Claude 的采集只读取用量。
+三个 API Key 可放在 `~/.config/quotaisle/keys.env`，每行一个 `KEY=VALUE`，或使用原钥匙串服务 NotchQuota/zai、NotchQuota/kimi、NotchQuota/deepseek。OpenCode Go 从 `~/.config/quotaisle/opencode_go.json` 读取 workspaceId 和 authCookie。首次读取时，采集器会将 `~/.config/notchquota` 下对应的普通文件迁入新目录。同名时以新目录的文件为准。
+
+Antigravity 无需额外密钥，优先读取桌面版本地接口；桌面版退出后自动改用本机 agy CLI，由 CLI 刷新登录态并查询共享额度，无需保持桌面版运行。卡片显示 Gemini 与 Claude/GPT 共享额度池，未提供周额度时只显示 5 小时窗口。应用在本机查询各平台，每分钟安排采集，按平台缓存并在锁屏或睡眠时暂停。悬停展开时显示最近一轮的采集结果。Claude 的采集只读取用量。
 
 ## 原生实时活动
 

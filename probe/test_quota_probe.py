@@ -2,9 +2,48 @@ import json
 import os
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest import mock
 
 import quota_probe
+
+
+class ConfigMigrationTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        patch = mock.patch.object(quota_probe, "HOME", directory.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.old = Path(directory.name, ".config", "notchquota")
+        self.new = self.old.with_name("quotaisle")
+        self.old.mkdir(parents=True)
+
+    def test_concurrent_key_reads_migrate_the_file_with_private_permissions(self):
+        (self.old / "keys.env").write_text("KIMI_API_KEY=sample-token\n")
+        with mock.patch.object(quota_probe.subprocess, "run", return_value=mock.Mock(returncode=1)), \
+                ThreadPoolExecutor(max_workers=4) as pool:
+            keys = list(pool.map(lambda _: quota_probe._kimi_find_key(), range(8)))
+        self.assertEqual(keys, ["sample-token"] * 8)
+        self.assertFalse(self.old.exists())
+        self.assertEqual(self.new.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((self.new / "keys.env").stat().st_mode & 0o777, 0o600)
+
+    def test_migrates_missing_files_and_preserves_conflicting_and_unrelated_files(self):
+        self.new.mkdir()
+        (self.new / "keys.env").write_text("current")
+        (self.old / "keys.env").write_text("legacy")
+        (self.old / "other").touch()
+        config = {"workspaceId": "test-workspace", "authCookie": "sample-cookie"}
+        (self.old / "opencode_go.json").write_text(json.dumps(config))
+
+        self.assertEqual(quota_probe._config_file("keys.env").read_text(), "current")
+        self.assertEqual(quota_probe._go_read_config(), config)
+        self.assertTrue((self.new / "opencode_go.json").is_file())
+        self.assertFalse((self.old / "opencode_go.json").exists())
+        self.assertEqual((self.old / "keys.env").read_text(), "legacy")
+        self.assertTrue((self.old / "other").exists())
 
 
 class CodexWindowParsingTests(unittest.TestCase):

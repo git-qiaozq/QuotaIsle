@@ -13,6 +13,9 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var pendingOpen = false
     #endif
     private var hotZone: NotchWindow!
+    private var triggerScreen: NSScreen?
+    private var islandMouseMonitors: [Any] = []
+    private var islandDwellTimer: Timer?
     private var panelWindow: NotchWindow!
     private var panelView: PanelView!
     private var services: [QuotaService] = []
@@ -25,11 +28,10 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var closeWorkItem: DispatchWorkItem?   // 延迟收起任务
     private var notchHotRect: NSRect = .zero        // 收起态刘海热区矩形
     private var currentTargetFrame: NSRect?         // 展开后面板目标矩形
-    private var pollTimer: Timer?                   // 兜底:打开后轮询光标真实位置,防止 tracking area 失效导致不收回
+    private var pollTimer: Timer?
 
     private let panelWidth: CGFloat = 350
     private let hideInset: CGFloat = 8             // 收起时藏到屏幕顶外的余量
-    private let hoverSlop: CGFloat = 24            // 热区比刘海左右各宽容多少
     private let closeDelay: TimeInterval = 0.0     // 鼠标移出后立即收起(0延迟,下一tick执行避免过渡抖动)
 
     // ── 本机真实刘海几何(动态读取,换机器也对) ──
@@ -129,11 +131,15 @@ final class AppController: NSObject, NSApplicationDelegate {
     private func pauseForSleep() {
         guard !isPaused else { return }
         isPaused = true
+        cancelIslandDwell()
+        stopPolling()
         stopRefreshTimer()
     }
     private func resumeFromSleep() {
         guard isPaused else { return }
         isPaused = false
+        if cornerMode == nil || isOpen { startPolling() }
+        if cornerMode == nil { updateIslandDwell(at: NSEvent.mouseLocation) }
         startRefreshTimer()
         refresh(force: true)   // 唤醒后立即取一次实时数据
     }
@@ -165,11 +171,13 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     // ── app 退出时移除观察者 ──
     func applicationWillTerminate(_ notification: Notification) {
+        stopWatchingIsland()
+        stopPolling()
         NotificationCenter.default.removeObserver(self)
     }
 
     // ── 热区矩形:按触发方式计算 ──
-    // 刘海模式:覆盖刘海本身 + 下方一小条,左右宽容
+    // 灵动岛模式使用屏幕上方两侧可用区域之间的空隙。
     // 角落模式:贴死屏幕左上/右上角的一小块,光标甩进角落即触发(类触发角)
     // 角落触发时面板贴哪一侧(决定展开位置与辐射动画锚点)
     private enum PanelCorner {
@@ -188,11 +196,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         switch QuotaDisplayPreferences.triggerMode {
         case .notch:
             let g = notchGeom(screen)
-            let belowExtra: CGFloat = 10
-            return NSRect(x: g.left - hoverSlop,
-                          y: sf.maxY - g.height - belowExtra,
-                          width: g.width + hoverSlop * 2,
-                          height: g.height + belowExtra)
+            let height = max(g.height, 10)
+            return NSRect(x: g.left, y: sf.maxY - height, width: g.width, height: height)
         case .topLeftCorner:
             let s: CGFloat = 16
             return NSRect(x: sf.minX, y: sf.maxY - s, width: s, height: s)
@@ -205,6 +210,10 @@ final class AppController: NSObject, NSApplicationDelegate {
     private func setupHotZone(screen: NSScreen) {
         let rect = hotZoneRect(for: screen)
         notchHotRect = rect
+        if cornerMode == nil {
+            startWatchingIsland()
+            return
+        }
         hotZone = NotchWindow(contentRect: rect, styleMask: .borderless,
                               backing: .buffered, defer: false)
         hotZone.level = .statusBar
@@ -221,6 +230,57 @@ final class AppController: NSObject, NSApplicationDelegate {
         hv.onExit  = { [weak self] in self?.requestClose() }
         hotZone.contentView = hv
         hotZone.orderFrontRegardless()
+    }
+
+    // 系统岛保持可点击。鼠标事件能捕获短暂的进出，轮询补上系统窗口未派发的移动。
+    private func startWatchingIsland() {
+        let events: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        let observe: (NSEvent) -> Void = { [weak self] event in
+            if event.type == .mouseMoved {
+                let point = event.window?.convertPoint(toScreen: event.locationInWindow) ?? event.locationInWindow
+                self?.updateIslandDwell(at: point)
+            } else {
+                self?.cancelIslandDwell()
+            }
+        }
+        let global = NSEvent.addGlobalMonitorForEvents(matching: events, handler: observe)
+        let local = NSEvent.addLocalMonitorForEvents(matching: events) { event in
+            observe(event)
+            return event
+        }
+        islandMouseMonitors = [global, local].compactMap { $0 }
+        startPolling()
+        updateIslandDwell(at: NSEvent.mouseLocation)
+    }
+
+    private func updateIslandDwell(at point: NSPoint) {
+        guard !isOpen, !isPaused, NSMouseInRect(point, notchHotRect, false), NSEvent.pressedMouseButtons == 0 else {
+            cancelIslandDwell()
+            return
+        }
+        guard islandDwellTimer == nil else { return }
+        let timer = Timer(timeInterval: 1, target: self,
+                          selector: #selector(islandDwellFinished), userInfo: nil, repeats: false)
+        islandDwellTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    @objc private func islandDwellFinished() {
+        islandDwellTimer = nil
+        guard !isPaused, cornerMode == nil, NSEvent.pressedMouseButtons == 0,
+              NSMouseInRect(NSEvent.mouseLocation, notchHotRect, false) else { return }
+        openPanel()
+    }
+
+    private func cancelIslandDwell() {
+        islandDwellTimer?.invalidate()
+        islandDwellTimer = nil
+    }
+
+    private func stopWatchingIsland() {
+        cancelIslandDwell()
+        islandMouseMonitors.forEach { NSEvent.removeMonitor($0) }
+        islandMouseMonitors.removeAll()
     }
 
     // ── 面板:初始不加入显示列表,屏幕外坐标只用于展开/收起动画 ──
@@ -273,7 +333,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     // ── 展开:面板顶部顶到屏幕顶(包裹刘海),从顶外下滑 ──
     private func openPanel() {
         cancelClose()
-        guard !isOpen, let screen = NSScreen.main else { return }
+        guard !isOpen, let screen = triggerScreen else { return }
         isOpen = true
         animationGeneration += 1
         let gen = animationGeneration
@@ -334,8 +394,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         animationGeneration += 1
         let gen = animationGeneration
         currentTargetFrame = nil
-        stopPolling()   // 收起后停止轮询
-        guard let screen = NSScreen.main else {
+        if cornerMode != nil { stopPolling() }
+        guard let screen = triggerScreen else {
             panelWindow.orderOut(nil)
             return
         }
@@ -504,16 +564,20 @@ final class AppController: NSObject, NSApplicationDelegate {
         DispatchQueue.main.async(execute: item)
     }
 
-    // ── 兜底轮询:tracking area 可能因长时间静止/刷新/省电失效 ──
-    // 每 0.15s 主动查光标真实位置,离开即收。即时性靠 requestClose,可靠性靠这里。
     private func startPolling() {
-        pollTimer?.invalidate()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) {
-            [weak self] _ in
-            Task { @MainActor in
-                guard let self = self, self.isOpen else { return }
-                if !self.isCursorInActiveArea() { self.closePanel() }
-            }
+        guard pollTimer == nil, !isPaused else { return }
+        let timer = Timer(timeInterval: 0.15, target: self,
+                          selector: #selector(checkPointer), userInfo: nil, repeats: true)
+        timer.tolerance = 0.025
+        pollTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    @objc private func checkPointer() {
+        if isOpen {
+            if !isCursorInActiveArea() { closePanel() }
+        } else {
+            updateIslandDwell(at: NSEvent.mouseLocation)
         }
     }
     private func stopPolling() {
@@ -555,10 +619,17 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     // ── 触发方式切换:收起面板,把热区搬到新位置 ──
     @objc private func triggerModeChanged() {
+        stopWatchingIsland()
+        stopPolling()
         if isOpen { closePanel() }
         hotZone?.orderOut(nil)
         hotZone = nil
-        guard let screen = NSScreen.main else { return }
+        if cornerMode == nil {
+            triggerScreen = NSScreen.screens.first { $0.auxiliaryTopLeftArea != nil && $0.auxiliaryTopRightArea != nil } ?? NSScreen.main
+        } else {
+            triggerScreen = NSScreen.main
+        }
+        guard let screen = triggerScreen else { return }
         if panelWindow == nil { setupPanel(screen: screen) }
         setupHotZone(screen: screen)
     }

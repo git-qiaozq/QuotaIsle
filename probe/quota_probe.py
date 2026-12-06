@@ -9,6 +9,7 @@ quota_probe.py — 统一采集 Codex / Claude / Z.AI / Kimi / DeepSeek / OpenCo
 """
 import json, os, re, base64, subprocess, time
 from datetime import datetime, timezone
+from pathlib import Path
 
 HOME = os.path.expanduser("~")
 
@@ -376,17 +377,35 @@ def probe_claude() -> dict:
 
 
 # ─────────────────────── API key 来源 ───────────────────────
-# 所有服务商的 key 都由 NotchQuota 自己保管,不依赖任何 agent 工具的配置。
 # 查找顺序: macOS Keychain(service = NotchQuota/<服务商>)
-#   → ~/.config/notchquota/keys.env(KEY=VALUE 每行一个)。
+#   → ~/.config/quotaisle/keys.env(KEY=VALUE 每行一个)。
 # 写入 Keychain 示例:
 #   security add-generic-password -s NotchQuota/kimi -a "$USER" -w <key>
 
-_KEYS_ENV = os.path.join(HOME, ".config", "notchquota", "keys.env")
+def _config_file(name: str) -> Path:
+    root = Path(HOME, ".config")
+    current = root / "quotaisle" / name
+    legacy = root / "notchquota" / name
+    if os.path.lexists(current) or not legacy.is_file():
+        return current
+    if legacy.is_symlink() or legacy.parent.is_symlink():
+        return legacy
+
+    try:
+        current.parent.mkdir(mode=0o700, exist_ok=True)
+        legacy.chmod(0o600)
+        # 同一份凭据可能被多个采集器同时读取。link 原子发布，已有目标优先。
+        os.link(legacy, current)
+        legacy.unlink()
+        legacy.parent.rmdir()  # 仅移除已空的旧目录
+    except OSError:
+        if not os.path.lexists(current):
+            return legacy
+    return current
 
 
 def _find_key(keychain_service: str, env_names) -> str:
-    """Keychain → NotchQuota keys.env,找到第一个非空 key。"""
+    """Keychain → QuotaIsle keys.env,找到第一个非空 key。"""
     try:
         r = subprocess.run(
             ["security", "find-generic-password", "-s", keychain_service, "-w"],
@@ -400,7 +419,7 @@ def _find_key(keychain_service: str, env_names) -> str:
 
     pat = re.compile(r'\s*(' + '|'.join(env_names) + r')\s*=\s*["\']?([A-Za-z0-9._\-]+)')
     try:
-        with open(_KEYS_ENV) as f:
+        with _config_file("keys.env").open() as f:
             for line in f:
                 m = pat.match(line)
                 if m:
@@ -690,20 +709,17 @@ def probe_deepseek() -> dict:
 # OpenCode Go 是 $10/月的订阅计划,提供 5h 滚动($12)、周($30)、月($60) 三个用量窗口。
 # 没有公开 API,通过 workspace ID + auth cookie 抓取网页控制台提取用量。
 #
-# 配置: ~/.config/notchquota/opencode_go.json
+# 配置: ~/.config/quotaisle/opencode_go.json
 # {
 #   "workspaceId": "wrk_xxxxxxxxxxxxxxxxxxxxxxxx",
 #   "authCookie": "Fe26.2**..."
 # }
 
-_GO_CONFIG = os.path.join(HOME, ".config", "notchquota", "opencode_go.json")
-
-
 def _go_read_config() -> dict:
     """读取 OpenCode Go 配置(workspaceId + authCookie)。"""
     try:
-        if os.path.exists(_GO_CONFIG):
-            return json.load(open(_GO_CONFIG))
+        with _config_file("opencode_go.json").open() as config:
+            return json.load(config)
     except Exception:
         pass
     return {}
@@ -753,10 +769,10 @@ def probe_opencode_go() -> dict:
     auth_cookie = config.get("authCookie") or os.environ.get("OPENCODE_GO_AUTH_COOKIE", "")
 
     if not workspace_id:
-        out["detail"] = "未配置 workspace ID(请设置 ~/.config/notchquota/opencode_go.json)"
+        out["detail"] = "未配置 workspace ID(请设置 ~/.config/quotaisle/opencode_go.json)"
         return out
     if not auth_cookie:
-        out["detail"] = "未配置 auth cookie(请设置 ~/.config/notchquota/opencode_go.json)"
+        out["detail"] = "未配置 auth cookie(请设置 ~/.config/quotaisle/opencode_go.json)"
         return out
 
     import urllib.request, urllib.error
