@@ -50,7 +50,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             let dy = (band.height - resting.height) / 2
             let dx = dy * resting.width / resting.height
             let horizontalOutset = dx + min(2, dy)
-            let lift = min(4, band.maxY - resting.maxY)
+            let lift = min(5, band.maxY - resting.maxY)
             let hovered = resting.insetBy(dx: -horizontalOutset, dy: -lift)
             return (resting, screen.backingAlignedRect(hovered, options: .alignAllEdgesOutward))
         }
