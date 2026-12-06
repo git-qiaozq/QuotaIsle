@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 """
-quota_probe.py — 统一采集 Codex / Claude / Z.AI / Kimi / DeepSeek / OpenCode Go / Cursor 用量与余额。
+quota_probe.py — 统一采集 Codex / Claude / Z.AI / Kimi / DeepSeek / OpenCode Go / Cursor / Antigravity 用量与余额。
 输出一份 JSON 数组到 stdout，供 QuotaIsle 渲染。
 
 每个采集器都用 try/except 包住：单家失败不影响其它几家，
@@ -997,12 +997,393 @@ def probe_cursor() -> dict:
             pass
     return result
 
+# ─────────────────────── Antigravity ───────────────────────
+# Antigravity 的本地 Language Server 提供只读 Connect RPC 接口。
+# 新版 Hub 把 CSRF token 放在进程环境中，旧版放在命令行参数中；
+# 凭证只用于 127.0.0.1 请求，不写缓存，也不随结果输出。
+
+_ANTIGRAVITY_URL = "antigravity://"
+_ANTIGRAVITY_SERVICE = "exa.language_server_pb.LanguageServerService"
+
+
+def _antigravity_arg(args: list[str], name: str) -> str:
+    """同时支持 --flag value 和 --flag=value 两种进程参数。"""
+    flag = "--" + name
+    for index, arg in enumerate(args):
+        if arg == flag and index + 1 < len(args):
+            return args[index + 1]
+        if arg.startswith(flag + "="):
+            return arg.split("=", 1)[1]
+    return ""
+
+
+def _antigravity_servers() -> list[dict]:
+    """找到桌面版 Antigravity 的 Language Server，避免误匹配 CLI/IDE 进程。"""
+    import shlex
+    try:
+        result = subprocess.run(
+            ["ps", "-ax", "-o", "pid=,command="],
+            capture_output=True, text=True, timeout=5,
+        )
+    except Exception:
+        return []
+
+    servers = []
+    for line in result.stdout.splitlines():
+        pid_text, _, command = line.strip().partition(" ")
+        if not pid_text.isdigit():
+            continue
+        try:
+            args = shlex.split(command)
+        except ValueError:
+            continue
+        if not args or not re.search(r"(^|/)language_server(?:_[^/]+)?$", args[0]):
+            continue
+        if _antigravity_arg(args, "app_data_dir") != "antigravity":
+            continue
+
+        token = _antigravity_arg(args, "csrf_token")
+        if not token:
+            # Hub 2.34+/2.38 不再通过 argv 传 token，只暴露这个环境变量。
+            try:
+                environment = subprocess.run(
+                    ["ps", "eww", "-p", pid_text, "-o", "command="],
+                    capture_output=True, text=True, timeout=5,
+                ).stdout
+                env_args = shlex.split(environment)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                env_args = []
+            prefix = "ANTIGRAVITY_SERVER_CSRF_TOKEN="
+            token = next((arg[len(prefix):] for arg in env_args
+                          if arg.startswith(prefix)), "")
+
+        version = _antigravity_arg(args, "override_ide_version") or "unknown"
+        extension_port = _antigravity_arg(args, "extension_server_port")
+        servers.append({
+            "pid": int(pid_text),
+            "token": token,
+            "version": version,
+            "extension_port": int(extension_port) if extension_port.isdigit() else 0,
+            "extension_token": _antigravity_arg(args, "extension_server_csrf_token"),
+        })
+    return servers
+
+
+def _antigravity_listening_ports(pid: int) -> list[int]:
+    """只枚举目标进程在回环地址上监听的端口。"""
+    try:
+        result = subprocess.run(
+            ["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-a", "-p", str(pid)],
+            capture_output=True, text=True, timeout=5,
+        )
+    except Exception:
+        return []
+    ports = []
+    for line in result.stdout.splitlines():
+        match = re.search(r"TCP (?:127\.0\.0\.1|localhost|\[::1\]|\*):(\d+) \(LISTEN\)", line)
+        if match:
+            port = int(match.group(1))
+            if port not in ports:
+                ports.append(port)
+    return ports
+
+
+def _antigravity_post(port: int, endpoint: str, token: str, version: str,
+                      scheme: str = "https") -> dict:
+    """调用本机 Connect RPC；自签名证书仅在这个固定回环地址上放宽校验。"""
+    import ssl
+    import urllib.request
+    body = json.dumps({
+        "metadata": {
+            "ideName": "antigravity",
+            "extensionName": "antigravity",
+            "ideVersion": version,
+            "locale": "en",
+        },
+    }).encode()
+    request = urllib.request.Request(
+        f"{scheme}://127.0.0.1:{port}/{_ANTIGRAVITY_SERVICE}/{endpoint}",
+        data=body, method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Connect-Protocol-Version": "1",
+            "X-Codeium-Csrf-Token": token,
+            "User-Agent": f"antigravity/{version}",
+        },
+    )
+    context = ssl._create_unverified_context() if scheme == "https" else None
+    with urllib.request.urlopen(request, timeout=4, context=context) as response:
+        data = json.load(response)
+    if not isinstance(data, dict):
+        raise ValueError("Antigravity 返回格式无效")
+    return data
+
+
+def _antigravity_reset(value) -> float:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    if not isinstance(value, str) or not value:
+        return 0
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        try:
+            return float(value)
+        except ValueError:
+            return 0
+
+
+def _antigravity_metric(label: str, remaining, reset_value) -> dict | None:
+    if isinstance(remaining, bool) or not isinstance(remaining, (int, float)):
+        return None
+    if not 0 <= remaining <= 1:
+        return None
+    reset_at = _antigravity_reset(reset_value)
+    if reset_at <= 0:
+        reset_at = 0
+    metric = {
+        "label": label,
+        "used_pct": round((1 - remaining) * 100, 1),
+        "reset_at": reset_at,
+        "reset": _human_reset(reset_at),
+    }
+    return metric
+
+
+def _antigravity_family(value: str) -> str:
+    lowered = value.lower()
+    if "gemini" in lowered or "orchestrator" in lowered:
+        return "gemini"
+    if "claude" in lowered or "gpt" in lowered:
+        return "claude-gpt"
+    return "other:" + value
+
+
+def _antigravity_family_label(family: str) -> str:
+    if family == "gemini":
+        return "Gemini"
+    if family == "claude-gpt":
+        return "Claude/GPT"
+    return family.removeprefix("other:") or "模型"
+
+
+def _antigravity_window(bucket: dict) -> str:
+    window = str(bucket.get("window") or "").lower()
+    bucket_id = str(bucket.get("bucketId") or bucket.get("id") or "").lower()
+    display = str(bucket.get("displayName") or bucket.get("name") or "").lower()
+    if window in ("5h", "session", "five_hour") or "5h" in bucket_id or "five hour" in display:
+        return "5h"
+    if window in ("weekly", "week", "7d") or "weekly" in bucket_id or "weekly" in display:
+        return "weekly"
+    return "other:" + (bucket_id or display)
+
+
+def _antigravity_summary_pools(data: dict) -> dict[tuple[str, str], dict]:
+    """解析新版四共享池；同时兼容 remainingFraction 的两种包装方式。"""
+    payload = data.get("response") or data.get("summary") or data
+    pools = {}
+    for group in payload.get("groups") or []:
+        if not isinstance(group, dict):
+            continue
+        group_name = str(group.get("displayName") or group.get("name") or "模型")
+        family = _antigravity_family(group_name)
+        for bucket in group.get("buckets") or []:
+            if not isinstance(bucket, dict) or bucket.get("disabled"):
+                continue
+            remaining = bucket.get("remainingFraction")
+            if remaining is None:
+                remaining = bucket.get("remaining_fraction")
+            wrapped = bucket.get("remaining") or {}
+            if remaining is None:
+                remaining = wrapped.get("remainingFraction")
+            if remaining is None and wrapped.get("case") == "remainingFraction":
+                remaining = wrapped.get("value")
+            window = _antigravity_window(bucket)
+            suffix = {"5h": "5h", "weekly": "周"}.get(
+                window, str(bucket.get("displayName") or bucket.get("name") or "额度"))
+            metric = _antigravity_metric(
+                f"{_antigravity_family_label(family)} · {suffix}",
+                remaining, bucket.get("resetTime") or bucket.get("reset_time"),
+            )
+            if metric:
+                pools[(family, window)] = metric
+    return pools
+
+
+def _antigravity_model_pools(data: dict) -> dict[tuple[str, str], dict]:
+    """旧接口按模型变体返回；同系列取余量最低值，避免卡片被几十个变体刷屏。"""
+    status = data.get("userStatus") or {}
+    configs = (status.get("cascadeModelConfigData") or {}).get("clientModelConfigs") or []
+    candidates = {}
+    for config in configs:
+        if not isinstance(config, dict):
+            continue
+        quota = config.get("quotaInfo") or {}
+        remaining = quota.get("remainingFraction")
+        if isinstance(remaining, bool) or not isinstance(remaining, (int, float)) \
+                or not 0 <= remaining <= 1:
+            continue
+        label = str(config.get("label") or (config.get("modelOrAlias") or {}).get("model") or "模型")
+        family = _antigravity_family(label)
+        candidates.setdefault(family, []).append((remaining, quota.get("resetTime"), label))
+
+    pools = {}
+    for family, rows in candidates.items():
+        remaining, reset, label = min(rows, key=lambda row: row[0])
+        display = _antigravity_family_label(family) if not family.startswith("other:") else label
+        metric = _antigravity_metric(f"{display} · 5h", remaining, reset)
+        if metric:
+            pools[(family, "5h")] = metric
+    return pools
+
+
+def _antigravity_metrics(summary: dict, status: dict) -> list[dict]:
+    pools = _antigravity_summary_pools(summary)
+    # 部分 Hub 版本的汇总接口会把已使用的 5h 池误报为满额；
+    # GetUserStatus 是 IDE 用量页同源的按模型数据，5h 窗口优先采用它。
+    pools.update(_antigravity_model_pools(status))
+    order = [
+        ("gemini", "5h"), ("gemini", "weekly"),
+        ("claude-gpt", "5h"), ("claude-gpt", "weekly"),
+    ]
+    metrics = [pools.pop(key) for key in order if key in pools]
+    metrics.extend(pools.values())
+    return metrics
+
+
+def _antigravity_plan(status: dict) -> str:
+    user_status = status.get("userStatus") or {}
+    plan_info = (user_status.get("planStatus") or {}).get("planInfo") or {}
+    plan = plan_info.get("planName") or user_status.get("userTier") or ""
+    return str(plan).replace("TEAMS_TIER_", "").replace("USER_TIER_", "").title() or "Antigravity"
+
+
+def _probe_antigravity_local() -> dict:
+    out = {
+        "id": "antigravity", "name": "Antigravity", "plan": "Antigravity",
+        "status": "error", "detail": "", "metrics": [], "url": _ANTIGRAVITY_URL,
+    }
+    try:
+        servers = _antigravity_servers()
+        if not servers:
+            out["detail"] = "未检测到运行中的 Antigravity"
+            return out
+
+        import urllib.error
+        saw_token = False
+        last_error = "无法连接 Antigravity 本地服务"
+        for server in servers:
+            token = server["token"]
+            if not token:
+                continue
+            saw_token = True
+            connections = [(port, "https", token)
+                           for port in _antigravity_listening_ports(server["pid"])]
+            if server["extension_port"]:
+                connections.append((server["extension_port"], "http",
+                                    server["extension_token"] or token))
+            attempted = set()
+            for port, scheme, connection_token in connections:
+                if (port, scheme) in attempted:
+                    continue
+                attempted.add((port, scheme))
+                try:
+                    status_data = _antigravity_post(
+                        port, "GetUserStatus", connection_token, server["version"], scheme)
+                    try:
+                        summary_data = _antigravity_post(
+                            port, "RetrieveUserQuotaSummary", connection_token,
+                            server["version"], scheme)
+                    except Exception:
+                        summary_data = {}
+                    metrics = _antigravity_metrics(summary_data, status_data)
+                    if not metrics:
+                        last_error = "Antigravity 未返回可用额度"
+                        continue
+                    out.update(
+                        plan=_antigravity_plan(status_data), status="ok",
+                        detail="本机实时", metrics=metrics, sampledAt=_now(),
+                    )
+                    return out
+                except urllib.error.HTTPError as error:
+                    if error.code in (401, 403):
+                        last_error = "本地认证失败(请重启 Antigravity)"
+                    elif error.code != 404:
+                        last_error = f"本地接口 HTTP {error.code}"
+                except Exception:
+                    pass
+
+        out["detail"] = ("无法读取本地凭证(请重启 Antigravity)"
+                         if not saw_token else last_error)
+    except Exception as error:
+        out["detail"] = type(error).__name__
+    return out
+
+
+def _antigravity_cli_path() -> str:
+    import shutil
+    for name in ("agy", "antigravity"):
+        path = shutil.which(name)
+        if path:
+            return path
+    return ""
+
+
+def _probe_antigravity_cli() -> dict | None:
+    """桌面版退出后，由官方 agy CLI 刷新登录态并读取云端共享额度。"""
+    path = _antigravity_cli_path()
+    if not path:
+        return None
+    out = {
+        "id": "antigravity", "name": "Antigravity", "plan": "Antigravity",
+        "status": "error", "detail": "", "metrics": [], "url": _ANTIGRAVITY_URL,
+    }
+    try:
+        result = subprocess.run(
+            [path, "-p", "/usage", "--output-format", "json"],
+            capture_output=True, text=True, timeout=30,
+        )
+        if result.returncode != 0:
+            out["detail"] = "agy CLI 查询失败(请检查登录状态)"
+            return out
+        report = json.loads(result.stdout)
+        command = report.get("command") or {}
+        if report.get("status") != "SUCCESS" or command.get("name") != "usage":
+            out["detail"] = "agy CLI 未返回用量(请重新登录)"
+            return out
+        metrics = _antigravity_metrics(command.get("data") or {}, {})
+        if not metrics:
+            out["detail"] = "Antigravity 未返回可用额度"
+            return out
+        out.update(status="ok", detail="CLI 实时", metrics=metrics, sampledAt=_now())
+    except subprocess.TimeoutExpired:
+        out["detail"] = "agy CLI 查询超时"
+    except Exception as error:
+        out["detail"] = type(error).__name__
+    return out
+
+
+def probe_antigravity() -> dict:
+    """优先桌面本地接口；桌面版不可用时自动切换到官方 CLI。"""
+    local = _probe_antigravity_local()
+    if local.get("status") == "ok":
+        return local
+    cli = _probe_antigravity_cli()
+    if cli is not None and (cli.get("status") == "ok" or
+                            local["detail"] == "未检测到运行中的 Antigravity"):
+        return cli
+    if cli is None and local["detail"] == "未检测到运行中的 Antigravity":
+        local["detail"] = "未运行 Antigravity，且未找到 agy CLI"
+    return local
+
 
 def main():
     from concurrent.futures import ThreadPoolExecutor
     providers = [("codex", probe_codex), ("claude", probe_claude), ("hermes", probe_hermes),
                  ("kimi", probe_kimi), ("deepseek", probe_deepseek),
-                 ("opencode-go", probe_opencode_go), ("cursor", probe_cursor)]
+                 ("opencode-go", probe_opencode_go), ("cursor", probe_cursor),
+                 ("antigravity", probe_antigravity)]
 
     def collect(provider):
         key, read = provider

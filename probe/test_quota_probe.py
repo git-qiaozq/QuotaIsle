@@ -119,6 +119,117 @@ class CursorUsageParsingTests(unittest.TestCase):
                              quota_probe._CURSOR_CACHE_VERSION)
 
 
+class AntigravityUsageTests(unittest.TestCase):
+    def setUp(self):
+        self.now = mock.patch.object(quota_probe, "_now", return_value=1_000_000)
+        self.now.start()
+
+    def tearDown(self):
+        self.now.stop()
+
+    def test_shared_pools_prefer_model_status_for_five_hour_quota(self):
+        summary = {"response": {"groups": [
+            {"displayName": "Gemini Models", "buckets": [
+                {"bucketId": "gemini-weekly", "remainingFraction": 0.8,
+                 "resetTime": 1_604_800},
+                {"bucketId": "gemini-5h", "remainingFraction": 1,
+                 "resetTime": 1_018_000},
+            ]},
+            {"displayName": "Claude and GPT models", "buckets": [
+                {"bucketId": "3p-weekly", "remainingFraction": 0.9,
+                 "resetTime": 1_604_800},
+                {"bucketId": "3p-5h", "remainingFraction": 0.5,
+                 "resetTime": 1_018_000},
+            ]},
+        ]}}
+        status = {"userStatus": {"cascadeModelConfigData": {"clientModelConfigs": [
+            {"label": "Gemini 4 Neon (High)",
+             "quotaInfo": {"remainingFraction": 0.7, "resetTime": 1_018_000}},
+            {"label": "Gemini 4 Neon (Low)",
+             "quotaInfo": {"remainingFraction": 0.7, "resetTime": 1_018_000}},
+            {"label": "Claude Sonnet 5.5 (High)",
+             "quotaInfo": {"remainingFraction": 0.6, "resetTime": 1_018_000}},
+            {"label": "Claude Opus 5.5 (High)",
+             "quotaInfo": {"remainingFraction": 0.4, "resetTime": 1_018_000}},
+        ]}}}
+
+        metrics = quota_probe._antigravity_metrics(summary, status)
+
+        self.assertEqual([metric["label"] for metric in metrics], [
+            "Gemini · 5h", "Gemini · 周", "Claude/GPT · 5h", "Claude/GPT · 周",
+        ])
+        self.assertEqual([metric["used_pct"] for metric in metrics], [30, 20, 60, 10])
+        self.assertEqual(metrics[0]["reset"], "5h0m")
+        self.assertEqual(metrics[1]["reset"], "7d0h")
+
+    def test_legacy_model_response_is_deduplicated_and_invalid_quota_is_ignored(self):
+        status = {"userStatus": {"cascadeModelConfigData": {"clientModelConfigs": [
+            {"label": "Gemini 3 Pro (High)", "quotaInfo": {"remainingFraction": 0.8}},
+            {"label": "Gemini 3 Pro (Low)", "quotaInfo": {"remainingFraction": 0.6}},
+            {"label": "Claude Sonnet", "quotaInfo": {}},
+            {"label": "GPT-OSS", "quotaInfo": {"remainingFraction": 1.2}},
+        ]}}}
+
+        metrics = quota_probe._antigravity_metrics({}, status)
+
+        self.assertEqual(metrics, [{
+            "label": "Gemini · 5h", "used_pct": 40,
+            "reset_at": 0, "reset": "",
+        }])
+
+    def test_summary_supports_nested_remaining_fraction(self):
+        summary = {"groups": [{"name": "Gemini Models", "buckets": [{
+            "id": "gemini-weekly", "window": "weekly",
+            "remaining": {"case": "remainingFraction", "value": 0.25},
+        }]}]}
+
+        metrics = quota_probe._antigravity_metrics(summary, {})
+
+        self.assertEqual(len(metrics), 1)
+        self.assertEqual(metrics[0]["label"], "Gemini · 周")
+        self.assertEqual(metrics[0]["used_pct"], 75)
+
+    def test_cli_response_supports_snake_case_and_ignores_epoch_reset(self):
+        report = {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [{
+            "name": "Gemini Models", "buckets": [{
+                "id": "gemini-5h", "window": "5h", "remaining_fraction": 0.7,
+                "reset_time": "1970-01-01T00:00:00Z",
+            }],
+        }]}}}
+        completed = mock.Mock(returncode=0, stdout=json.dumps(report))
+        with mock.patch.object(quota_probe, "_antigravity_cli_path", return_value="/opt/homebrew/bin/agy"), \
+                mock.patch.object(quota_probe.subprocess, "run", return_value=completed) as run:
+            result = quota_probe._probe_antigravity_cli()
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["detail"], "CLI 实时")
+        self.assertEqual(result["metrics"], [{
+            "label": "Gemini · 5h", "used_pct": 30, "reset_at": 0, "reset": "",
+        }])
+        run.assert_called_once_with(
+            ["/opt/homebrew/bin/agy", "-p", "/usage", "--output-format", "json"],
+            capture_output=True, text=True, timeout=30,
+        )
+
+    def test_desktop_failure_falls_back_to_cli(self):
+        local = {"status": "error", "detail": "未检测到运行中的 Antigravity"}
+        cli = {"status": "ok", "detail": "CLI 实时"}
+        with mock.patch.object(quota_probe, "_probe_antigravity_local", return_value=local), \
+                mock.patch.object(quota_probe, "_probe_antigravity_cli", return_value=cli) as fallback:
+            result = quota_probe.probe_antigravity()
+
+        self.assertIs(result, cli)
+        fallback.assert_called_once_with()
+
+    def test_process_arguments_accept_both_flag_forms(self):
+        args = ["language_server", "--app_data_dir", "antigravity",
+                "--override_ide_version=2.38.0", "--csrf_token", "secret"]
+        self.assertEqual(quota_probe._antigravity_arg(args, "app_data_dir"), "antigravity")
+        self.assertEqual(quota_probe._antigravity_arg(args, "override_ide_version"), "2.38.0")
+        self.assertEqual(quota_probe._antigravity_arg(args, "csrf_token"), "secret")
+        self.assertEqual(quota_probe._antigravity_arg(args, "missing"), "")
+
+
 class ClaudeUsageTests(unittest.TestCase):
     def test_read_only_usage_and_absolute_reset(self):
         import io

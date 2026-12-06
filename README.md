@@ -26,8 +26,9 @@ open ~/Applications/QuotaIsle.app
 | DeepSeek | 余额、充值余额、赠送余额 | DEEPSEEK_API_KEY |
 | OpenCode Go | 5 小时、周和月额度 | 工作区 ID 和登录 Cookie |
 | Cursor | Cursor 模型、其他模型、按需消费 | 本机 Cursor 登录 |
+| Antigravity | Gemini、Claude/GPT 的 5 小时与周额度 | 本机 Antigravity 桌面版或 agy CLI |
 
-三个 API Key 可放在 ~/.config/notchquota/keys.env，每行一个 KEY=VALUE，或使用原钥匙串服务 NotchQuota/zai、NotchQuota/kimi、NotchQuota/deepseek。OpenCode Go 从 ~/.config/notchquota/opencode_go.json 读取 workspaceId 和 authCookie。应用在本机查询各平台，每分钟安排采集，按平台缓存并在锁屏或睡眠时暂停。悬停展开时显示最近一轮的采集结果。Claude 的采集只读取用量。
+三个 API Key 可放在 ~/.config/notchquota/keys.env，每行一个 KEY=VALUE，或使用原钥匙串服务 NotchQuota/zai、NotchQuota/kimi、NotchQuota/deepseek。OpenCode Go 从 ~/.config/notchquota/opencode_go.json 读取 workspaceId 和 authCookie。Antigravity 无需额外密钥，优先读取桌面版本地接口；桌面版退出后自动改用本机 agy CLI，由 CLI 刷新登录态并查询共享额度，无需保持桌面版运行。卡片显示 Gemini 与 Claude/GPT 共享额度池，未提供周额度时只显示 5 小时窗口。应用在本机查询各平台，每分钟安排采集，按平台缓存并在锁屏或睡眠时暂停。悬停展开时显示最近一轮的采集结果。Claude 的采集只读取用量。
 
 ## 原生实时活动
 
