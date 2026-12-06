@@ -209,7 +209,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         // ── 触发方式行 ──
         let triggerRow = makeRow(y: pad)
         let triggerMain = rowMainLabel("悬停位置")
-        let triggerHint = rowHintLabel("岛上停留 1 秒后展开")
+        let triggerHint = rowHintLabel("岛上停留 \(QuotaTriggerMode.islandDwellDuration.formatted()) 秒后展开")
         let modeSwitch = TriggerModeSwitch(frame: NSRect(x: 0, y: 0, width: 220, height: 28))
         modeSwitch.setMode(QuotaDisplayPreferences.triggerMode, animated: false)
         modeSwitch.onChange = { QuotaDisplayPreferences.triggerMode = $0 }

@@ -10,6 +10,8 @@ enum QuotaTriggerMode: String, CaseIterable {
     case topLeftCorner
     case topRightCorner
 
+    static let islandDwellDuration: TimeInterval = 0.5
+
     var displayName: String {
         switch self {
         case .notch: return "灵动岛悬停"

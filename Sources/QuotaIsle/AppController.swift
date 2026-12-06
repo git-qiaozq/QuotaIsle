@@ -259,7 +259,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             return
         }
         guard islandDwellTimer == nil else { return }
-        let timer = Timer(timeInterval: 1, target: self,
+        let timer = Timer(timeInterval: QuotaTriggerMode.islandDwellDuration, target: self,
                           selector: #selector(islandDwellFinished), userInfo: nil, repeats: false)
         islandDwellTimer = timer
         RunLoop.main.add(timer, forMode: .common)
