@@ -1018,7 +1018,7 @@ def probe_cursor() -> dict:
 # 新版 Hub 把 CSRF token 放在进程环境中，旧版放在命令行参数中；
 # 凭证只用于 127.0.0.1 请求，不写缓存，也不随结果输出。
 
-_ANTIGRAVITY_URL = "antigravity://"
+_ANTIGRAVITY_URL = "https://antigravity.google.com/remote?settingsOpen=true&settingsScreen=Models"
 _ANTIGRAVITY_SERVICE = "exa.language_server_pb.LanguageServerService"
 _ANTIGRAVITY_CACHE = Path(HOME, ".cache", "notchquota_antigravity.json")
 
@@ -1272,8 +1272,11 @@ def _antigravity_metrics(summary: dict, status: dict) -> list[dict]:
 def _antigravity_plan(status: dict) -> str:
     user_status = status.get("userStatus") or {}
     plan_info = (user_status.get("planStatus") or {}).get("planInfo") or {}
-    plan = plan_info.get("planName") or user_status.get("userTier") or ""
-    return str(plan).replace("TEAMS_TIER_", "").replace("USER_TIER_", "").title() or "Antigravity"
+    user_tier = user_status.get("userTier")
+    tier_name = user_tier.get("name") if isinstance(user_tier, dict) else user_tier
+    plan = plan_info.get("planName") or tier_name or ""
+    cleaned = str(plan).replace("TEAMS_TIER_", "").replace("USER_TIER_", "").strip()
+    return (cleaned.title() if cleaned.isupper() else cleaned) or "Antigravity"
 
 
 def _probe_antigravity_local() -> dict:

@@ -20,5 +20,8 @@ debug.log
 # opencode 计划/状态
 .omo/
 
+# Orca 工作树
+/.orca/
+
 # macOS
 .DS_Store

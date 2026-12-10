@@ -258,6 +258,10 @@ class AntigravityUsageTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["detail"], "CLI 实时")
+        self.assertEqual(
+            result["url"],
+            "https://antigravity.google.com/remote?settingsOpen=true&settingsScreen=Models",
+        )
         self.assertEqual(result["metrics"], [{
             "label": "Gemini · 5h", "used_pct": 30, "reset_at": 0, "reset": "",
         }])
@@ -369,6 +373,19 @@ class AntigravityUsageTests(unittest.TestCase):
         self.assertEqual(quota_probe._antigravity_arg(args, "override_ide_version"), "2.38.0")
         self.assertEqual(quota_probe._antigravity_arg(args, "csrf_token"), "secret")
         self.assertEqual(quota_probe._antigravity_arg(args, "missing"), "")
+
+    def test_plan_supports_dict_user_tier_and_web_models_quota_url(self):
+        status = {"userStatus": {
+            "userTier": {
+                "id": "g1-pro-tier",
+                "name": "Google AI Pro",
+            },
+        }}
+        self.assertEqual(quota_probe._antigravity_plan(status), "Google AI Pro")
+        self.assertEqual(
+            quota_probe._ANTIGRAVITY_URL,
+            "https://antigravity.google.com/remote?settingsOpen=true&settingsScreen=Models",
+        )
 
 
 class ClaudeUsageTests(unittest.TestCase):
