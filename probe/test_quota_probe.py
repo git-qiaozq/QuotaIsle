@@ -1,10 +1,14 @@
+import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from unittest import mock
+from urllib.error import HTTPError
 
 import quota_probe
 
@@ -159,12 +163,32 @@ class CursorUsageParsingTests(unittest.TestCase):
 
 
 class AntigravityUsageTests(unittest.TestCase):
-    def setUp(self):
-        self.now = mock.patch.object(quota_probe, "_now", return_value=1_000_000)
-        self.now.start()
+    cli = "/opt/homebrew/bin/agy"
+    cli_help = subprocess.CompletedProcess(
+        [], 0, stdout="", stderr="Available subcommands:\n  usage           Show account quota usage\n",
+    )
 
-    def tearDown(self):
-        self.now.stop()
+    def setUp(self):
+        stack = self.stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.clock = stack.enter_context(mock.patch.object(quota_probe, "_now", return_value=1_000_000))
+        self.cache = Path(stack.enter_context(tempfile.TemporaryDirectory()), ".cache", "quota.json")
+        stack.enter_context(mock.patch.object(quota_probe, "_ANTIGRAVITY_CACHE", self.cache))
+
+    def standalone_cli(self, *responses):
+        self.stack.enter_context(mock.patch.object(quota_probe, "_antigravity_servers", return_value=[]))
+        self.stack.enter_context(mock.patch("shutil.which", return_value=self.cli))
+        return self.stack.enter_context(mock.patch.object(quota_probe.subprocess, "run", side_effect=responses))
+
+    @staticmethod
+    def usage_response(remaining=0.7):
+        report = {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [{
+            "name": "Gemini Models", "buckets": [{
+                "id": "gemini-5h", "window": "5h", "remaining_fraction": remaining,
+                "reset_time": "1970-01-01T00:00:00Z",
+            }],
+        }]}}}
+        return subprocess.CompletedProcess([], 0, stdout=json.dumps(report), stderr="")
 
     def test_shared_pools_prefer_model_status_for_five_hour_quota(self):
         summary = {"response": {"groups": [
@@ -229,36 +253,114 @@ class AntigravityUsageTests(unittest.TestCase):
         self.assertEqual(metrics[0]["used_pct"], 75)
 
     def test_cli_response_supports_snake_case_and_ignores_epoch_reset(self):
-        report = {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [{
-            "name": "Gemini Models", "buckets": [{
-                "id": "gemini-5h", "window": "5h", "remaining_fraction": 0.7,
-                "reset_time": "1970-01-01T00:00:00Z",
-            }],
-        }]}}}
-        completed = mock.Mock(returncode=0, stdout=json.dumps(report))
-        with mock.patch.object(quota_probe, "_antigravity_cli_path", return_value="/opt/homebrew/bin/agy"), \
-                mock.patch.object(quota_probe.subprocess, "run", return_value=completed) as run:
-            result = quota_probe._probe_antigravity_cli()
+        run = self.standalone_cli(self.cli_help, self.usage_response())
+        result = quota_probe.probe_antigravity()
 
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["detail"], "CLI 实时")
         self.assertEqual(result["metrics"], [{
             "label": "Gemini · 5h", "used_pct": 30, "reset_at": 0, "reset": "",
         }])
-        run.assert_called_once_with(
-            ["/opt/homebrew/bin/agy", "-p", "/usage", "--output-format", "json"],
-            capture_output=True, text=True, timeout=30,
+        self.assertEqual([c.args[0] for c in run.call_args_list],
+                         [[self.cli, "--help"], [self.cli, "usage", "--json"]])
+        for call in run.call_args_list:
+            self.assertEqual(call.kwargs["stdin"], subprocess.DEVNULL)
+            self.assertTrue(call.kwargs["start_new_session"])
+            self.assertGreater(call.kwargs["timeout"], 0)
+
+    def test_legacy_cli_never_receives_a_prompt_or_unknown_subcommand(self):
+        old_help = subprocess.CompletedProcess([], 0, stdout="Available subcommands:\n  help  Show usage\n", stderr="")
+        run = self.standalone_cli(old_help)
+        result = quota_probe.probe_antigravity()
+        self.assertEqual([c.args[0] for c in run.call_args_list], [[self.cli, "--help"]])
+        self.assertEqual(result["detail"], "暂不可用")
+        self.assertFalse(self.cache.exists())
+
+    def test_failed_polls_preserve_sample_and_next_success_replaces_it(self):
+        timeout = subprocess.TimeoutExpired([self.cli, "usage", "--json"], 30)
+        network = subprocess.CompletedProcess([], 1, stdout="", stderr="TLS handshake timeout")
+        reauth = subprocess.CompletedProcess([], 1, stdout="", stderr="refresh rejected: invalid_grant")
+        run = self.standalone_cli(
+            self.cli_help, self.usage_response(), self.cli_help, timeout, self.cli_help, network,
+            self.cli_help, reauth, self.cli_help, self.usage_response(0.3),
         )
-
-    def test_desktop_failure_falls_back_to_cli(self):
-        local = {"status": "error", "detail": "未检测到运行中的 Antigravity"}
-        cli = {"status": "ok", "detail": "CLI 实时"}
-        with mock.patch.object(quota_probe, "_probe_antigravity_local", return_value=local), \
-                mock.patch.object(quota_probe, "_probe_antigravity_cli", return_value=cli) as fallback:
+        first = quota_probe.probe_antigravity()
+        original_file = self.cache.read_bytes()
+        original_mtime = self.cache.stat().st_mtime_ns
+        for _ in range(3):
+            self.clock.return_value += 60
             result = quota_probe.probe_antigravity()
+            self.assertEqual(result["status"], "ok")
+            self.assertEqual(result["metrics"], first["metrics"])
+            self.assertEqual(result["sampledAt"], first["sampledAt"])
+            self.assertIn("上次结果", result["detail"])
+            self.assertEqual(self.cache.read_bytes(), original_file)
+            self.assertEqual(self.cache.stat().st_mtime_ns, original_mtime)
 
-        self.assertIs(result, cli)
-        fallback.assert_called_once_with()
+        self.clock.return_value += 60
+        recovered = quota_probe.probe_antigravity()
+        self.assertEqual(recovered["sampledAt"], self.clock.return_value)
+        self.assertEqual(recovered["metrics"][0]["used_pct"], 70)
+        self.assertEqual(json.loads(self.cache.read_text())["sampledAt"], recovered["sampledAt"])
+        self.assertEqual([c.args[0] for c in run.call_args_list],
+                         [[self.cli, "--help"], [self.cli, "usage", "--json"]] * 5)
+
+    def test_signed_out_without_history_does_not_interrupt_other_providers(self):
+        signed_out = subprocess.CompletedProcess([], 1, stdout="", stderr="Please sign in to view account usage")
+        run = self.standalone_cli(self.cli_help, signed_out)
+        others = ["codex", "claude", "hermes", "kimi", "deepseek", "opencode_go", "cursor"]
+        for name in others:
+            self.stack.enter_context(mock.patch.object(quota_probe, "probe_" + name, return_value={
+                "id": name.replace("_", "-"), "status": "ok",
+            }))
+        with redirect_stdout(io.StringIO()) as output:
+            quota_probe.main()
+        services = {s["id"]: s for s in json.loads(output.getvalue())}
+        skipped = services.pop("antigravity")
+        self.assertEqual(skipped["status"], "error")
+        self.assertEqual(skipped["detail"], "暂不可用")
+        self.assertEqual(skipped["metrics"], [])
+        self.assertNotIn("sampledAt", skipped)
+        self.assertFalse(self.cache.exists())
+        self.assertEqual(set(services), {name.replace("_", "-") for name in others})
+        self.assertTrue(all(s["status"] == "ok" for s in services.values()))
+        self.assertEqual([c.args[0] for c in run.call_args_list],
+                         [[self.cli, "--help"], [self.cli, "usage", "--json"]])
+
+    def test_desktop_sample_is_cached_without_starting_cli(self):
+        status = {"userStatus": {"cascadeModelConfigData": {"clientModelConfigs": [
+            {"label": "Gemini", "quotaInfo": {"remainingFraction": 0.9}},
+        ]}}}
+        server = {"pid": 1, "token": "test", "extension_port": 0, "version": "test"}
+        with mock.patch.object(quota_probe, "_antigravity_servers", return_value=[server]), \
+                mock.patch.object(quota_probe, "_antigravity_listening_ports", return_value=[1000]), \
+                mock.patch.object(quota_probe, "_antigravity_post", side_effect=[
+                    status, HTTPError("http://localhost", 501, "unimplemented", {}, io.BytesIO()),
+                ]), \
+                mock.patch.object(quota_probe, "_probe_antigravity_cli") as cli:
+            fresh = quota_probe.probe_antigravity()
+        cli.assert_not_called()
+        self.assertEqual(fresh["detail"], "本机实时")
+        with mock.patch.object(quota_probe, "_antigravity_servers", return_value=[]), \
+                mock.patch("shutil.which", return_value=None) as which:
+            cached = quota_probe.probe_antigravity()
+        which.assert_called_once_with("agy")
+        self.assertEqual(cached["metrics"], fresh["metrics"])
+        self.assertEqual(cached["sampledAt"], fresh["sampledAt"])
+        self.assertIn("上次结果", cached["detail"])
+
+    def test_desktop_summary_timeout_does_not_publish_partial_sample(self):
+        server = {"pid": 1, "token": "test", "extension_port": 0, "version": "test"}
+        status = {"userStatus": {"cascadeModelConfigData": {"clientModelConfigs": [
+            {"label": "Gemini", "quotaInfo": {"remainingFraction": 0.1}},
+        ]}}}
+        with mock.patch.object(quota_probe, "_antigravity_servers", return_value=[server]), \
+                mock.patch.object(quota_probe, "_antigravity_listening_ports", return_value=[1000]), \
+                mock.patch.object(quota_probe, "_antigravity_post", side_effect=[status, TimeoutError()]), \
+                mock.patch("shutil.which", return_value=None):
+            result = quota_probe.probe_antigravity()
+        self.assertEqual(result["detail"], "暂不可用")
+        self.assertFalse(self.cache.exists())
 
     def test_process_arguments_accept_both_flag_forms(self):
         args = ["language_server", "--app_data_dir", "antigravity",

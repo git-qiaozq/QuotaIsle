@@ -1020,6 +1020,7 @@ def probe_cursor() -> dict:
 
 _ANTIGRAVITY_URL = "antigravity://"
 _ANTIGRAVITY_SERVICE = "exa.language_server_pb.LanguageServerService"
+_ANTIGRAVITY_CACHE = Path(HOME, ".cache", "notchquota_antigravity.json")
 
 
 def _antigravity_arg(args: list[str], name: str) -> str:
@@ -1311,7 +1312,11 @@ def _probe_antigravity_local() -> dict:
                         summary_data = _antigravity_post(
                             port, "RetrieveUserQuotaSummary", connection_token,
                             server["version"], scheme)
-                    except Exception:
+                    except urllib.error.HTTPError as error:
+                        # 旧版可能没有汇总 RPC。认证或网络失败时不能用部分指标覆盖上次采样。
+                        if error.code not in (404, 501):
+                            raise
+                        error.close()
                         summary_data = {}
                     metrics = _antigravity_metrics(summary_data, status_data)
                     if not metrics:
@@ -1323,6 +1328,7 @@ def _probe_antigravity_local() -> dict:
                     )
                     return out
                 except urllib.error.HTTPError as error:
+                    error.close()
                     if error.code in (401, 403):
                         last_error = "本地认证失败(请重启 Antigravity)"
                     elif error.code != 404:
@@ -1337,61 +1343,90 @@ def _probe_antigravity_local() -> dict:
     return out
 
 
-def _antigravity_cli_path() -> str:
-    import shutil
-    for name in ("agy", "antigravity"):
-        path = shutil.which(name)
-        if path:
-            return path
-    return ""
-
-
 def _probe_antigravity_cli() -> dict | None:
-    """桌面版退出后，由官方 agy CLI 刷新登录态并读取云端共享额度。"""
-    path = _antigravity_cli_path()
+    """只使用独立的 usage 子命令。print 模式在静默续期失败时会启动交互登录。"""
+    import shutil
+    # antigravity 也可能指向桌面启动器。后台只调用官方 CLI 入口 agy。
+    path = shutil.which("agy")
     if not path:
         return None
-    out = {
-        "id": "antigravity", "name": "Antigravity", "plan": "Antigravity",
-        "status": "error", "detail": "", "metrics": [], "url": _ANTIGRAVITY_URL,
-    }
-    try:
-        result = subprocess.run(
-            [path, "-p", "/usage", "--output-format", "json"],
-            capture_output=True, text=True, timeout=30,
+
+    def run(args: list[str], timeout: int):
+        return subprocess.run(
+            [path, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            start_new_session=True, timeout=timeout,
         )
+
+    try:
+        # 旧版可能把未知子命令当聊天输入。先确认该 CLI 明确提供独立的 usage。
+        help_result = run(["--help"], timeout=3)
+        commands = (help_result.stdout + help_result.stderr).partition("Available subcommands:")[2]
+        if help_result.returncode != 0 or not re.search(r"(?m)^[ \t]+usage[ \t]+\S", commands):
+            return None
+
+        result = run(["usage", "--json"], timeout=30)
         if result.returncode != 0:
-            out["detail"] = "agy CLI 查询失败(请检查登录状态)"
-            return out
+            return None
         report = json.loads(result.stdout)
         command = report.get("command") or {}
         if report.get("status") != "SUCCESS" or command.get("name") != "usage":
-            out["detail"] = "agy CLI 未返回用量(请重新登录)"
-            return out
+            return None
         metrics = _antigravity_metrics(command.get("data") or {}, {})
         if not metrics:
-            out["detail"] = "Antigravity 未返回可用额度"
-            return out
-        out.update(status="ok", detail="CLI 实时", metrics=metrics, sampledAt=_now())
-    except subprocess.TimeoutExpired:
-        out["detail"] = "agy CLI 查询超时"
-    except Exception as error:
-        out["detail"] = type(error).__name__
-    return out
+            return None
+        return dict(id="antigravity", name="Antigravity", plan="Antigravity", status="ok",
+                    detail="CLI 实时", metrics=metrics, url=_ANTIGRAVITY_URL, sampledAt=_now())
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError, OverflowError):
+        return None
+
+
+def _save_antigravity_sample(result: dict) -> None:
+    import tempfile
+    try:
+        _ANTIGRAVITY_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        # 被中断的写入不能破坏上一份成功结果。只存额度和采样时间。
+        with tempfile.TemporaryDirectory(dir=_ANTIGRAVITY_CACHE.parent) as directory:
+            staged = Path(directory, "sample.json")
+            sample = {key: result[key] for key in ("plan", "metrics", "sampledAt")}
+            staged.write_text(json.dumps(sample, ensure_ascii=False), encoding="utf-8")
+            staged.chmod(0o600)
+            staged.replace(_ANTIGRAVITY_CACHE)
+    except OSError:
+        pass
+
+
+def _antigravity_last_sample() -> dict | None:
+    import math
+    try:
+        sample = json.loads(_ANTIGRAVITY_CACHE.read_text(encoding="utf-8"))
+        sampled_at = sample["sampledAt"]
+        if type(sampled_at) not in (int, float) or sampled_at <= 0:
+            return None
+        stamp = datetime.fromtimestamp(sampled_at).strftime("%Y-%m-%d %H:%M")
+        metrics = sample["metrics"]
+        if not isinstance(sample["plan"], str) or not isinstance(metrics, list) or not metrics:
+            return None
+        for m in metrics:
+            if not (isinstance(m["label"], str) and isinstance(m["reset"], str)
+                    and type(m["used_pct"]) in (int, float) and 0 <= m["used_pct"] <= 100
+                    and type(m["reset_at"]) in (int, float) and math.isfinite(m["reset_at"])):
+                return None
+        return dict(plan=sample["plan"], status="ok", metrics=metrics, sampledAt=sampled_at,
+                    detail=f"显示上次结果 · {stamp}")
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        return None
 
 
 def probe_antigravity() -> dict:
-    """优先桌面本地接口；桌面版不可用时自动切换到官方 CLI。"""
-    local = _probe_antigravity_local()
-    if local.get("status") == "ok":
-        return local
-    cli = _probe_antigravity_cli()
-    if cli is not None and (cli.get("status") == "ok" or
-                            local["detail"] == "未检测到运行中的 Antigravity"):
-        return cli
-    if cli is None and local["detail"] == "未检测到运行中的 Antigravity":
-        local["detail"] = "未运行 Antigravity，且未找到 agy CLI"
-    return local
+    result = _probe_antigravity_local()
+    if result["status"] != "ok":
+        result = _probe_antigravity_cli() or result
+    if result["status"] == "ok":
+        _save_antigravity_sample(result)
+    else:
+        result["detail"] = "暂不可用"
+        result.update(_antigravity_last_sample() or {})
+    return result
 
 
 def main():

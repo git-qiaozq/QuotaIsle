@@ -30,7 +30,7 @@ open ~/Applications/QuotaIsle.app
 
 三个 API Key 可放在 `~/.config/quotaisle/keys.env`，每行一个 `KEY=VALUE`，或使用原钥匙串服务 NotchQuota/zai、NotchQuota/kimi、NotchQuota/deepseek。OpenCode Go 从 `~/.config/quotaisle/opencode_go.json` 读取 workspaceId 和 authCookie。首次读取时，采集器会将 `~/.config/notchquota` 下对应的普通文件迁入新目录。同名时以新目录的文件为准。
 
-Antigravity 无需额外密钥，优先读取桌面版本地接口；桌面版退出后自动改用本机 agy CLI，由 CLI 刷新登录态并查询共享额度，无需保持桌面版运行。卡片显示 Gemini 与 Claude/GPT 共享额度池，未提供周额度时只显示 5 小时窗口。应用在本机查询各平台，每分钟安排采集，按平台缓存并在锁屏或睡眠时暂停。悬停展开时显示最近一轮的采集结果。Claude 的采集只读取用量。
+Antigravity 优先读取桌面版的本地额度接口。桌面接口不可用时，采集器使用本机 agy CLI 1.5.22 起提供的 `agy usage --json`，通过已有登录状态静默查询。查询超时、需要登录或缺少该子命令时，卡片显示上次有效额度和采样时间，没有历史数据时显示「暂不可用」，下一轮会再试。卡片显示 Gemini 与 Claude/GPT 共享额度池，未提供周额度时只显示 5 小时窗口。应用在本机查询各平台，每分钟安排采集，按平台缓存并在锁屏或睡眠时暂停。悬停展开时显示最近一轮的采集结果。Claude 的采集只读取用量。
 
 ## 原生实时活动
 
