@@ -260,7 +260,7 @@ class AntigravityUsageTests(unittest.TestCase):
         self.assertEqual(result["detail"], "CLI 实时")
         self.assertEqual(
             result["url"],
-            "https://antigravity.google.com/remote?settingsOpen=true&settingsScreen=Models",
+            "https://antigravity.google.com/remote?settingsOpen=true&settingsScreen=Models&authuser=1",
         )
         self.assertEqual(result["metrics"], [{
             "label": "Gemini · 5h", "used_pct": 30, "reset_at": 0, "reset": "",
@@ -384,7 +384,7 @@ class AntigravityUsageTests(unittest.TestCase):
         self.assertEqual(quota_probe._antigravity_plan(status), "Google AI Pro")
         self.assertEqual(
             quota_probe._ANTIGRAVITY_URL,
-            "https://antigravity.google.com/remote?settingsOpen=true&settingsScreen=Models",
+            "https://antigravity.google.com/remote?settingsOpen=true&settingsScreen=Models&authuser=1",
         )
 
 

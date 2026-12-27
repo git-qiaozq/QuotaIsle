@@ -1018,7 +1018,7 @@ def probe_cursor() -> dict:
 # 新版 Hub 把 CSRF token 放在进程环境中，旧版放在命令行参数中；
 # 凭证只用于 127.0.0.1 请求，不写缓存，也不随结果输出。
 
-_ANTIGRAVITY_URL = "https://antigravity.google.com/remote?settingsOpen=true&settingsScreen=Models"
+_ANTIGRAVITY_URL = "https://antigravity.google.com/remote?settingsOpen=true&settingsScreen=Models&authuser=1"
 _ANTIGRAVITY_SERVICE = "exa.language_server_pb.LanguageServerService"
 _ANTIGRAVITY_CACHE = Path(HOME, ".cache", "notchquota_antigravity.json")
 
