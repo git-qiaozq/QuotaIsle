@@ -568,8 +568,87 @@ def _kimi_parse_reset(reset_time: str) -> float:
         return 0
 
 
+def _kimi_ratio_metric(label: str, entry: dict) -> dict | None:
+    """解析新版 usages.{limit_5h,limit_month_total} 字段(used_ratio + reset_time)。"""
+    import math
+    if not isinstance(entry, dict):
+        return None
+    raw_ratio = entry.get("used_ratio")
+    if isinstance(raw_ratio, bool) or raw_ratio is None:
+        return None
+    try:
+        ratio = float(raw_ratio)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(ratio) or ratio < 0:
+        return None
+    reset_at = _kimi_parse_reset(str(entry.get("reset_time") or ""))
+    return {
+        "label": label,
+        "used_pct": round(ratio * 100, 2),
+        "reset_at": reset_at,
+        "reset": _human_reset(reset_at),
+    }
+
+
+def _kimi_legacy_pct(d: dict) -> float:
+    """旧版 limits/usage 字段兼容:优先读 used,缺失时用 limit - remaining 推算。"""
+    try:
+        limit = float(d.get("limit") or 0)
+        if limit <= 0:
+            return 0.0
+        if d.get("used") is not None:
+            used = float(d.get("used") or 0)
+        elif d.get("remaining") is not None:
+            used = max(0.0, limit - float(d.get("remaining") or 0))
+        else:
+            used = 0.0
+        return round(max(0.0, used) / limit * 100, 2)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _kimi_metrics(data: dict) -> list[dict]:
+    """优先读新版 usages(5h + 月总量),旧版账户降级读 limits/usage(5h + 周)。"""
+    metrics = []
+    usages = data.get("usages") if isinstance(data.get("usages"), dict) else {}
+
+    five_h = _kimi_ratio_metric("5h 窗口", usages.get("limit_5h"))
+    if five_h is None:
+        for L in data.get("limits", []) or []:
+            detail = L.get("detail") or {}
+            if not detail:
+                continue
+            reset_at = _kimi_parse_reset(detail.get("resetTime", ""))
+            five_h = {
+                "label": "5h 窗口",
+                "used_pct": _kimi_legacy_pct(detail),
+                "reset_at": reset_at,
+                "reset": _human_reset(reset_at),
+            }
+            break
+    if five_h is not None:
+        metrics.append(five_h)
+
+    month_entry = usages.get("limit_month_total") or usages.get("limit_month_code")
+    period = _kimi_ratio_metric("月窗口", month_entry)
+    if period is None:
+        usage = data.get("usage") or {}
+        if usage:
+            reset_at = _kimi_parse_reset(usage.get("resetTime", ""))
+            period = {
+                "label": "周窗口",
+                "used_pct": _kimi_legacy_pct(usage),
+                "reset_at": reset_at,
+                "reset": _human_reset(reset_at),
+            }
+    if period is not None:
+        metrics.append(period)
+    return metrics
+
+
 def probe_kimi() -> dict:
-    """Kimi Code (Coding Plan) 5h/周窗口用量。"""
+    """Kimi Code (Coding Plan) 5h 与月/周窗口用量。"""
     out = {
         "id": "kimi", "name": "Kimi", "plan": "Coding Plan",
         "status": "error", "detail": "", "metrics": [],
@@ -604,36 +683,7 @@ def probe_kimi() -> dict:
             out["detail"] = "网络波动"
             return out
 
-        def _pct(d: dict) -> float:
-            try:
-                limit = float(d.get("limit") or 0)
-                used = float(d.get("used") or 0)
-                return round(used / limit * 100, 1) if limit > 0 else 0.0
-            except (TypeError, ValueError):
-                return 0.0
-
-        metrics = []
-        # 5h 窗口: limits[0].window.duration=300 分钟
-        for L in data.get("limits", []) or []:
-            detail = L.get("detail") or {}
-            if not detail:
-                continue
-            metrics.append({
-                "label": "5h 窗口",
-                "used_pct": _pct(detail),
-                "reset_at": _kimi_parse_reset(detail.get("resetTime", "")),
-                "reset": _human_reset(_kimi_parse_reset(detail.get("resetTime", ""))),
-            })
-            break  # 只取第一个(实测只有一个 5h 窗口)
-        # 周窗口: usage
-        usage = data.get("usage") or {}
-        if usage:
-            metrics.append({
-                "label": "周窗口",
-                "used_pct": _pct(usage),
-                "reset_at": _kimi_parse_reset(usage.get("resetTime", "")),
-                "reset": _human_reset(_kimi_parse_reset(usage.get("resetTime", ""))),
-            })
+        metrics = _kimi_metrics(data)
 
         # 会员等级
         level = (data.get("user", {}).get("membership", {}) or {}).get("level", "")

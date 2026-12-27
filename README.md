@@ -22,7 +22,7 @@ open ~/Applications/QuotaIsle.app
 | Codex | 服务端返回的 5 小时或周窗口 | 本机 Codex CLI 登录 |
 | Claude | 5 小时、周额度 | 本机 Claude Code 登录，读取用量接口 |
 | Z.AI | 5 小时、周额度 | ZAI_API_KEY |
-| Kimi | 5 小时、周额度 | KIMI_API_KEY |
+| Kimi | 5 小时、月/周额度 | KIMI_API_KEY |
 | DeepSeek | 账户余额与自然月预算进度 | DEEPSEEK_API_KEY |
 | OpenCode Go | 5 小时、周和月额度 | 工作区 ID 和登录 Cookie |
 | Cursor | Cursor 模型、其他模型、按需消费 | 本机 Cursor 登录 |

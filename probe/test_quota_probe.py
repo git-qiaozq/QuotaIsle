@@ -494,5 +494,33 @@ class DeepSeekUsageTests(unittest.TestCase):
         self.assertEqual(result["balance"]["tracked_days"], 1)
 
 
+class KimiUsageTests(unittest.TestCase):
+    def test_prefers_new_usages_schema_with_monthly_total(self):
+        data = {
+            "usage": {"limit": "100", "remaining": "100", "resetTime": "2026-12-30T06:26:46Z"},
+            "limits": [{"detail": {"limit": "100", "remaining": "100", "resetTime": "2026-12-27T20:26:46Z"}}],
+            "usages": {
+                "limit_5h": {"used_ratio": 0, "reset_time": "2026-12-27T20:26:46Z"},
+                "limit_month_total": {"used_ratio": 0.1453, "reset_time": "2027-01-03T00:00:00Z"},
+                "limit_month_code": {"used_ratio": 0.1453, "reset_time": "2027-01-03T00:00:00Z"},
+            },
+        }
+        metrics = quota_probe._kimi_metrics(data)
+        self.assertEqual([m["label"] for m in metrics], ["5h 窗口", "月窗口"])
+        self.assertEqual(metrics[0]["used_pct"], 0.0)
+        self.assertEqual(metrics[1]["used_pct"], 14.53)
+        self.assertEqual(metrics[1]["reset_at"], quota_probe._kimi_parse_reset("2027-01-03T00:00:00Z"))
+
+    def test_falls_back_to_legacy_limits_and_remaining(self):
+        data = {
+            "limits": [{"detail": {"limit": "100", "remaining": "75", "resetTime": "2026-12-27T20:00:00Z"}}],
+            "usage": {"limit": "100", "used": "40", "resetTime": "2026-12-30T00:00:00Z"},
+        }
+        metrics = quota_probe._kimi_metrics(data)
+        self.assertEqual([m["label"] for m in metrics], ["5h 窗口", "周窗口"])
+        self.assertEqual(metrics[0]["used_pct"], 25.0)
+        self.assertEqual(metrics[1]["used_pct"], 40.0)
+
+
 if __name__ == "__main__":
     unittest.main()
