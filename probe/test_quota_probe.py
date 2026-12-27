@@ -410,5 +410,89 @@ class ClaudeUsageTests(unittest.TestCase):
         self.assertEqual(cached["sampledAt"], result["sampledAt"])
 
 
+class DeepSeekUsageTests(unittest.TestCase):
+    def test_tracks_drops_ignores_topups_and_resets_on_new_month(self):
+        from datetime import datetime
+        with tempfile.TemporaryDirectory() as folder:
+            ledger = Path(folder, "deepseek_ledger.json")
+            with mock.patch.object(quota_probe, "_DEEPSEEK_LEDGER", ledger), \
+                    mock.patch.object(quota_probe, "_config_file", return_value=Path(folder, "keys.env")), \
+                    mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("DEEPSEEK_MONTH_BASELINE", None)
+
+                # 首日启动：2026-12-10，余额 100
+                r1 = quota_probe._deepseek_record_month_usage(100.0, "CNY", datetime(2026, 12, 10, 9, 0))
+                self.assertEqual(r1, {
+                    "month": "2026-12", "month_spent": 0.0,
+                    "tracked_days": 1, "month_complete": False,
+                })
+
+                # 消费 12.5 元 -> 余额 87.5
+                r2 = quota_probe._deepseek_record_month_usage(87.5, "CNY", datetime(2026, 12, 12, 10, 0))
+                self.assertEqual(r2["month_spent"], 12.5)
+                self.assertEqual(r2["tracked_days"], 3)
+                self.assertFalse(r2["month_complete"])
+
+                # 充值 50 元 -> 余额 137.5，不应冲减已用金额
+                r3 = quota_probe._deepseek_record_month_usage(137.5, "CNY", datetime(2026, 12, 12, 12, 0))
+                self.assertEqual(r3["month_spent"], 12.5)
+
+                # 充值后再消费 7.25 元 -> 余额 130.25，累计 19.75
+                r4 = quota_probe._deepseek_record_month_usage(130.25, "CNY", datetime(2026, 12, 15, 18, 0))
+                self.assertEqual(r4["month_spent"], 19.75)
+                self.assertEqual(r4["tracked_days"], 6)
+
+                # 跨自然月（1 月 1 号）归零并标记为完整月
+                r5 = quota_probe._deepseek_record_month_usage(128.0, "CNY", datetime(2027, 1, 1, 0, 5))
+                self.assertEqual(r5, {
+                    "month": "2027-01", "month_spent": 0.0,
+                    "tracked_days": 1, "month_complete": True,
+                })
+
+    def test_baseline_applies_only_to_matching_month(self):
+        from datetime import datetime
+        with tempfile.TemporaryDirectory() as folder:
+            ledger = Path(folder, "deepseek_ledger.json")
+            keys_env = Path(folder, "keys.env")
+            keys_env.write_text('DEEPSEEK_MONTH_BASELINE="2026-12:28.5"\n', encoding="utf-8")
+            with mock.patch.object(quota_probe, "_DEEPSEEK_LEDGER", ledger), \
+                    mock.patch.object(quota_probe, "_config_file", return_value=keys_env):
+                os.environ.pop("DEEPSEEK_MONTH_BASELINE", None)
+                r1 = quota_probe._deepseek_record_month_usage(80.0, "CNY", datetime(2026, 12, 27, 23, 0))
+                self.assertEqual(r1["month_spent"], 28.5)
+                self.assertTrue(r1["month_complete"])
+
+                r2 = quota_probe._deepseek_record_month_usage(75.0, "CNY", datetime(2026, 12, 28, 10, 0))
+                self.assertEqual(r2["month_spent"], 33.5)
+
+                # 次月自动失效，不会带入旧基线
+                r3 = quota_probe._deepseek_record_month_usage(75.0, "CNY", datetime(2027, 1, 1, 8, 0))
+                self.assertEqual(r3["month_spent"], 0.0)
+
+    def test_probe_deepseek_includes_monthly_usage_fields(self):
+        import io
+        from urllib import request
+        body = {
+            "is_available": True,
+            "balance_infos": [{
+                "currency": "CNY",
+                "total_balance": "156.80",
+                "granted_balance": "6.80",
+                "topped_up_balance": "150.00",
+            }],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            ledger = Path(folder, "deepseek_ledger.json")
+            with mock.patch.object(quota_probe, "_DEEPSEEK_LEDGER", ledger), \
+                    mock.patch.object(quota_probe, "_config_file", return_value=Path(folder, "keys.env")), \
+                    mock.patch.object(quota_probe, "_deepseek_find_key", return_value="sk-test"), \
+                    mock.patch.object(request, "urlopen", return_value=io.BytesIO(json.dumps(body).encode())):
+                result = quota_probe.probe_deepseek()
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["balance"]["total"], "156.80")
+        self.assertEqual(result["balance"]["month_spent"], 0.0)
+        self.assertEqual(result["balance"]["tracked_days"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

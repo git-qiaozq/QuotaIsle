@@ -193,7 +193,7 @@ final class PanelView: NSView {
         return card
     }
 
-    // 余额型卡片(DeepSeek):没有套餐比例,主角是余额数字 + 近30天消费
+    // 余额型卡片(DeepSeek):余额数字 + 自然月预算进度条
     private func makeBalanceCard(_ svc: QuotaService) -> NSView {
         guard let b = svc.balance else { return makeCard(svc) }
         let card = ClickableCard(url: svc.url) { [weak self] u in self?.onClickURL?(u) }
@@ -217,10 +217,16 @@ final class PanelView: NSView {
             v.bottomAnchor.constraint(equalTo: card.bottomAnchor),
         ])
 
-        // 头部:与其它卡片一致(圆点 + 名称 + 套餐)
+        let currency = currencySymbol(b.currency)
+        let budget = QuotaDisplayPreferences.deepseekMonthlyBudget
+        let budgetText = formatBudgetAmount(budget)
+
+        // 头部:与其它卡片一致(圆点 + 名称 + 套餐),右侧附月预算提示
         let head = NSStackView()
         head.orientation = .horizontal
         head.spacing = 7
+        head.translatesAutoresizingMaskIntoConstraints = false
+        head.widthAnchor.constraint(equalToConstant: 276).isActive = true
         let dot = NSTextField(labelWithString: svc.isOK ? "🟢" : "🟠")
         dot.font = .systemFont(ofSize: 9)
         let name = NSTextField(labelWithString: svc.name)
@@ -233,62 +239,134 @@ final class PanelView: NSView {
         head.addArrangedSubview(dot)
         head.addArrangedSubview(name)
         head.addArrangedSubview(plan)
+        if b.monthSpent != nil {
+            let headSpacer = NSView()
+            headSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            let budgetHint = NSTextField(labelWithString: "月预算 \(currency)\(budgetText)")
+            budgetHint.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+            budgetHint.textColor = .tertiaryLabelColor
+            head.addArrangedSubview(headSpacer)
+            head.addArrangedSubview(budgetHint)
+        }
         v.addArrangedSubview(head)
 
-        let currency = currencySymbol(b.currency)
         let total = Double(b.total) ?? 0
         let big = NSTextField(labelWithString: String(format: "%@%.2f", currency, total))
-        big.font = .systemFont(ofSize: 16, weight: .semibold)
+        big.font = .monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
         big.textColor = balanceColor(total)
+        v.addArrangedSubview(big)
 
-        // 右侧:充值/赠送明细(填充空白,金额颜色与充值/赠送对应)
-        let breakdown = NSStackView()
-        breakdown.orientation = .vertical
-        breakdown.spacing = 2
-        breakdown.alignment = .trailing
-        for (label, amount, color) in [("充值", b.toppedUp, NSColor.systemGreen),
-                                       ("赠送", b.granted, NSColor.systemBlue)] {
-            let row = NSStackView()
-            row.orientation = .horizontal
-            row.spacing = 6
-            let lbl = NSTextField(labelWithString: label)
-            lbl.font = .systemFont(ofSize: 10)
-            lbl.textColor = .secondaryLabelColor
-            let val = NSTextField(labelWithString: String(format: "%@%.2f", currency, Double(amount) ?? 0))
-            val.font = .systemFont(ofSize: 10, weight: .medium)
-            val.textColor = color
-            row.addArrangedSubview(lbl)
-            row.addArrangedSubview(val)
-            breakdown.addArrangedSubview(row)
-        }
-
-        // 左列:余额 + 状态文本(实时/错误原因)
-        let leftCol = NSStackView()
-        leftCol.orientation = .vertical
-        leftCol.spacing = 2
-        leftCol.alignment = .leading
-        leftCol.addArrangedSubview(big)
-        if !svc.detail.isEmpty {
+        if b.monthSpent == nil, !svc.detail.isEmpty {
             let state = NSTextField(labelWithString: svc.detail)
             state.font = .systemFont(ofSize: 9)
             state.textColor = .tertiaryLabelColor
-            leftCol.addArrangedSubview(state)
+            v.addArrangedSubview(state)
         }
 
-        let body = NSStackView()
-        body.orientation = .horizontal
-        body.spacing = 12
-        body.alignment = .firstBaseline
-        body.translatesAutoresizingMaskIntoConstraints = false
-        body.widthAnchor.constraint(equalToConstant: 276).isActive = true
-        body.addArrangedSubview(leftCol)
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        body.addArrangedSubview(spacer)
-        body.addArrangedSubview(breakdown)
-        v.addArrangedSubview(body)
+        // 自然月消费进度条(与其它平台统一 3 档色阶:<70% 绿, <90% 黄, ≥90% 红)
+        if let rawSpent = b.monthSpent {
+            let spent = max(0, rawSpent)
+            let pct = budget > 0 ? (spent / budget) * 100 : 0
+            let tierColor = ProgressBar.color(for: pct)
+
+            let divider = NSView()
+            divider.wantsLayer = true
+            divider.layer?.backgroundColor = NSColor(white: 1, alpha: 0.07).cgColor
+            divider.translatesAutoresizingMaskIntoConstraints = false
+            divider.widthAnchor.constraint(equalToConstant: 276).isActive = true
+            divider.heightAnchor.constraint(equalToConstant: 1).isActive = true
+            v.addArrangedSubview(divider)
+
+            let metricBox = NSStackView()
+            metricBox.orientation = .vertical
+            metricBox.spacing = 4
+            metricBox.alignment = .leading
+
+            let top = NSStackView()
+            top.orientation = .horizontal
+            top.spacing = 6
+            top.alignment = .firstBaseline
+            top.translatesAutoresizingMaskIntoConstraints = false
+            top.widthAnchor.constraint(equalToConstant: 276).isActive = true
+
+            let spentLabel = NSTextField(labelWithString: "本月消费")
+            spentLabel.font = .systemFont(ofSize: 11)
+            spentLabel.textColor = .secondaryLabelColor
+
+            let amountLabel = NSTextField(labelWithString: String(
+                format: "%@%.2f / %@%@", currency, spent, currency, budgetText))
+            amountLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+            amountLabel.textColor = .labelColor
+
+            let pctText = pct > 100
+                ? String(format: "%.0f%% 超支", pct)
+                : String(format: "%.1f%%", pct)
+            let pctLabel = NSTextField(labelWithString: pctText)
+            pctLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+            pctLabel.textColor = tierColor
+
+            let topSpacer = NSView()
+            topSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            top.addArrangedSubview(spentLabel)
+            top.addArrangedSubview(topSpacer)
+            top.addArrangedSubview(amountLabel)
+            top.addArrangedSubview(pctLabel)
+            metricBox.addArrangedSubview(top)
+
+            let bar = ProgressBar(usedPct: pct)
+            bar.translatesAutoresizingMaskIntoConstraints = false
+            bar.widthAnchor.constraint(equalToConstant: 276).isActive = true
+            bar.heightAnchor.constraint(equalToConstant: 5).isActive = true
+            metricBox.addArrangedSubview(bar)
+
+            v.addArrangedSubview(metricBox)
+
+            // 底栏:左为实时/统计周期说明,右为剩余或超支金额
+            let foot = NSStackView()
+            foot.orientation = .horizontal
+            foot.spacing = 8
+            foot.translatesAutoresizingMaskIntoConstraints = false
+            foot.widthAnchor.constraint(equalToConstant: 276).isActive = true
+
+            var leftParts: [String] = []
+            if !svc.detail.isEmpty { leftParts.append(svc.detail) }
+            if b.monthComplete == true {
+                leftParts.append("1号重置")
+            } else if let days = b.trackedDays, days > 0 {
+                leftParts.append("本月已统计 \(days) 天")
+            } else {
+                leftParts.append("1号重置")
+            }
+            let footLeft = NSTextField(labelWithString: leftParts.joined(separator: " · "))
+            footLeft.font = .systemFont(ofSize: 9)
+            footLeft.textColor = .tertiaryLabelColor
+
+            let footRight: NSTextField
+            if spent <= budget {
+                footRight = NSTextField(labelWithString: String(format: "预算余 %@%.2f", currency, budget - spent))
+                footRight.textColor = .tertiaryLabelColor
+            } else {
+                footRight = NSTextField(labelWithString: String(format: "已超预算 %@%.2f", currency, spent - budget))
+                footRight.textColor = .systemRed
+            }
+            footRight.font = .monospacedDigitSystemFont(ofSize: 9, weight: .regular)
+
+            let footSpacer = NSView()
+            footSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            foot.addArrangedSubview(footLeft)
+            foot.addArrangedSubview(footSpacer)
+            foot.addArrangedSubview(footRight)
+            v.addArrangedSubview(foot)
+        }
 
         return card
+    }
+
+    private func formatBudgetAmount(_ amount: Double) -> String {
+        if amount.truncatingRemainder(dividingBy: 1) == 0 {
+            return String(format: "%.0f", amount)
+        }
+        return String(format: "%.2f", amount)
     }
 
     private func currencySymbol(_ code: String) -> String {
@@ -356,6 +434,10 @@ final class PanelView: NSView {
 
 // 进度条：已用部分着色(<70%绿, <90%黄, 否则红)
 final class ProgressBar: NSView {
+    static func color(for usedPct: Double) -> NSColor {
+        usedPct < 70 ? .systemGreen : (usedPct < 90 ? .systemYellow : .systemRed)
+    }
+
     private let used: Double
     init(usedPct: Double) { self.used = max(0, min(100, usedPct)); super.init(frame: .zero) }
     required init?(coder: NSCoder) { fatalError() }
@@ -366,8 +448,7 @@ final class ProgressBar: NSView {
         guard w > 0 else { return }
         let fg = NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: w, height: bounds.height),
                               xRadius: 2.5, yRadius: 2.5)
-        let color: NSColor = used < 70 ? .systemGreen : (used < 90 ? .systemYellow : .systemRed)
-        color.setFill(); fg.fill()
+        ProgressBar.color(for: used).setFill(); fg.fill()
     }
 }
 

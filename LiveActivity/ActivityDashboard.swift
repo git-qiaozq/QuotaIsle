@@ -12,7 +12,19 @@ struct PlatformRow: Identifiable {
         if let balance = service.balance {
             let amount = Decimal(string: balance.total, locale: Locale(identifier: "en_US_POSIX"))
             let value = amount?.formatted(.currency(code: balance.currency).precision(.fractionLength(2))) ?? "\(balance.currency) \(balance.total)"
-            return [QuotaReading(label: "账户余额", value: value, remaining: nil, resetsAt: nil)]
+            var list = [QuotaReading(label: "账户余额", value: value, remaining: nil, resetsAt: nil)]
+            if let spent = balance.monthSpent {
+                let budget = QuotaDisplayPreferences.deepseekMonthlyBudget
+                let pct = budget > 0 ? (spent / budget) * 100 : 0
+                let remaining = min(100, max(0, 100 - pct))
+                let sym = balance.currency.uppercased() == "USD" ? "$" : "¥"
+                let budgetText = budget.truncatingRemainder(dividingBy: 1) == 0
+                    ? String(format: "%.0f", budget)
+                    : String(format: "%.2f", budget)
+                let spentText = String(format: "%@%.2f / %@%@", sym, max(0, spent), sym, budgetText)
+                list.append(QuotaReading(label: "本月消费", value: spentText, remaining: remaining, resetsAt: nil, legacyReset: "1号重置"))
+            }
+            return list
         }
         return service.metrics.compactMap { metric in
             let remaining = metric.usedPct.map { min(100, max(0, 100 - $0)) }

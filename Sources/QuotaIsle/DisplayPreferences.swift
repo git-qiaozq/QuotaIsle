@@ -3,6 +3,7 @@ import Foundation
 extension Notification.Name {
     static let quotaCardVisibilityDidChange = Notification.Name("quotaCardVisibilityDidChange")
     static let quotaTriggerModeDidChange = Notification.Name("quotaTriggerModeDidChange")
+    static let deepseekMonthlyBudgetDidChange = Notification.Name("deepseekMonthlyBudgetDidChange")
 }
 
 enum QuotaTriggerMode: String, CaseIterable {
@@ -50,6 +51,26 @@ enum QuotaDisplayPreferences {
     private static let hiddenCardIDsKey = "hiddenQuotaCardIDs"
     private static let cardOrderKey = "quotaCardOrder"
     private static let triggerModeKey = "quotaIsleTriggerMode"
+    private static let deepseekMonthlyBudgetKey = "deepseekMonthlyBudget"
+    static let defaultDeepSeekMonthlyBudget: Double = 100
+
+    static var deepseekMonthlyBudget: Double {
+        get {
+            let defaults = UserDefaults.standard
+            guard defaults.object(forKey: deepseekMonthlyBudgetKey) != nil else {
+                return defaultDeepSeekMonthlyBudget
+            }
+            let value = defaults.double(forKey: deepseekMonthlyBudgetKey)
+            return value.isFinite && value > 0 ? value : defaultDeepSeekMonthlyBudget
+        }
+        set {
+            guard newValue.isFinite, newValue > 0 else { return }
+            let rounded = (newValue * 100).rounded() / 100
+            guard rounded != deepseekMonthlyBudget else { return }
+            UserDefaults.standard.set(rounded, forKey: deepseekMonthlyBudgetKey)
+            NotificationCenter.default.post(name: .deepseekMonthlyBudgetDidChange, object: nil)
+        }
+    }
 
     static var triggerMode: QuotaTriggerMode {
         get {

@@ -650,15 +650,124 @@ def probe_kimi() -> dict:
 
 # ─────────────────────── DeepSeek ───────────────────────
 # DeepSeek 是按量付费,没有套餐用量比例,只有账户余额。
+# 官方 API 不提供历史消费流水,本机按自然月记录余额下降增量来统计本月消费,
+# 可在 ~/.config/quotaisle/keys.env 选填 DEEPSEEK_MONTH_BASELINE=YYYY-MM:金额 作为当月初始基线。
 # 国内直连、请求轻量,无需缓存/退避(和 Z.AI/Kimi 同级)。
+
+_DEEPSEEK_LEDGER = Path(HOME, ".cache", "notchquota_deepseek_ledger.json")
+
 
 def _deepseek_find_key() -> str:
     return _find_key("NotchQuota/deepseek", ["DEEPSEEK_API_KEY", "DEEPSEEK_KEY"])
 
 
+def _deepseek_month_baseline(month_key: str) -> float:
+    """读取 keys.env(或环境变量)中对应自然月的初始消费基线,格式: YYYY-MM:金额。"""
+    import math
+
+    raw = os.environ.get("DEEPSEEK_MONTH_BASELINE", "").strip()
+    if not raw:
+        pat = re.compile(r'^\s*DEEPSEEK_MONTH_BASELINE\s*=\s*["\']?([^"\'#\r\n]+)')
+        try:
+            with _config_file("keys.env").open(encoding="utf-8") as f:
+                for line in f:
+                    m = pat.match(line)
+                    if m:
+                        raw = m.group(1).strip()
+                        break
+        except OSError:
+            return 0.0
+
+    if not raw or ":" not in raw:
+        return 0.0
+    cfg_month, _, cfg_amount = raw.partition(":")
+    if cfg_month.strip() != month_key:
+        return 0.0
+    try:
+        amount = float(cfg_amount.strip())
+    except ValueError:
+        return 0.0
+    if not math.isfinite(amount) or amount < 0:
+        return 0.0
+    return round(amount, 4)
+
+
+def _deepseek_record_month_usage(total_balance: float, currency: str,
+                                 now_dt: datetime | None = None) -> dict:
+    """按自然月维护余额快照账本:余额下降计入消费,余额上升视为充值/赠送不冲减消费。"""
+    import math
+    import tempfile
+
+    now_dt = now_dt or datetime.now()
+    month_key = now_dt.strftime("%Y-%m")
+    now_ts = now_dt.timestamp()
+
+    spent = 0.0
+    started_at = now_ts
+
+    try:
+        ledger = json.loads(_DEEPSEEK_LEDGER.read_text(encoding="utf-8"))
+        if (isinstance(ledger, dict)
+                and ledger.get("month") == month_key
+                and ledger.get("currency") == currency):
+            prev_total = ledger.get("last_total")
+            prev_spent = ledger.get("spent", 0.0)
+            prev_started = ledger.get("started_at", now_ts)
+            if (type(prev_total) in (int, float) and math.isfinite(prev_total)
+                    and type(prev_spent) in (int, float) and math.isfinite(prev_spent)
+                    and prev_spent >= 0):
+                spent = float(prev_spent)
+                if total_balance < prev_total:
+                    spent = round(spent + (float(prev_total) - total_balance), 4)
+                if (type(prev_started) in (int, float)
+                        and math.isfinite(prev_started)
+                        and 0 < prev_started <= now_ts):
+                    started_at = float(prev_started)
+    except (OSError, ValueError, TypeError):
+        pass
+
+    payload = {
+        "month": month_key,
+        "currency": currency,
+        "last_total": round(total_balance, 4),
+        "spent": round(spent, 4),
+        "started_at": started_at,
+        "updated_at": now_ts,
+    }
+    try:
+        _DEEPSEEK_LEDGER.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=_DEEPSEEK_LEDGER.parent) as directory:
+            staged = Path(directory, "ledger.json")
+            staged.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            staged.chmod(0o600)
+            staged.replace(_DEEPSEEK_LEDGER)
+    except OSError:
+        pass
+
+    baseline = _deepseek_month_baseline(month_key)
+    try:
+        started_dt = datetime.fromtimestamp(started_at)
+    except (OSError, OverflowError, ValueError):
+        started_dt = now_dt
+    tracked_days = max(1, (now_dt.date() - started_dt.date()).days + 1)
+    month_complete = (
+        (started_dt.year == now_dt.year
+         and started_dt.month == now_dt.month
+         and started_dt.day == 1)
+        or baseline > 0
+    )
+
+    return {
+        "month": month_key,
+        "month_spent": round(spent + baseline, 2),
+        "tracked_days": tracked_days,
+        "month_complete": month_complete,
+    }
+
+
 def probe_deepseek() -> dict:
-    """查 DeepSeek API 账户余额(按量付费,无套餐用量)。
-    balance 字段交给 Swift 渲染专属的余额卡片(区别于其它家的百分比指标)。"""
+    """查 DeepSeek API 账户余额(按量付费,无套餐用量)并附带本机自然月消费统计。
+    balance 字段交给 Swift 渲染专属的余额与月预算卡片。"""
     out = {
         "id": "deepseek", "name": "DeepSeek", "plan": "按量付费",
         "status": "error", "detail": "", "metrics": [],
@@ -691,13 +800,22 @@ def probe_deepseek() -> dict:
             out["detail"] = "无余额信息"
             return out
         info = infos[0]
-        out["balance"] = {
-            "currency": info.get("currency", "CNY"),
-            "total": info.get("total_balance", "0"),
+        currency = info.get("currency", "CNY")
+        total_str = info.get("total_balance", "0")
+        balance = {
+            "currency": currency,
+            "total": total_str,
             "granted": info.get("granted_balance", "0"),
             "topped_up": info.get("topped_up_balance", "0"),
             "is_available": data.get("is_available", True),
         }
+        try:
+            total_val = float(total_str)
+        except (TypeError, ValueError):
+            total_val = None
+        if total_val is not None:
+            balance.update(_deepseek_record_month_usage(total_val, currency))
+        out["balance"] = balance
         out["status"] = "ok"
         out["detail"] = "实时"
     except Exception as e:

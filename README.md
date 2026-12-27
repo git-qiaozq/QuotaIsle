@@ -23,12 +23,12 @@ open ~/Applications/QuotaIsle.app
 | Claude | 5 小时、周额度 | 本机 Claude Code 登录，读取用量接口 |
 | Z.AI | 5 小时、周额度 | ZAI_API_KEY |
 | Kimi | 5 小时、周额度 | KIMI_API_KEY |
-| DeepSeek | 余额、充值余额、赠送余额 | DEEPSEEK_API_KEY |
+| DeepSeek | 账户余额与自然月预算进度 | DEEPSEEK_API_KEY |
 | OpenCode Go | 5 小时、周和月额度 | 工作区 ID 和登录 Cookie |
 | Cursor | Cursor 模型、其他模型、按需消费 | 本机 Cursor 登录 |
 | Antigravity | Gemini、Claude/GPT 的 5 小时与周额度 | 本机 Antigravity 桌面版或 agy CLI |
 
-三个 API Key 可放在 `~/.config/quotaisle/keys.env`，每行一个 `KEY=VALUE`，或使用原钥匙串服务 NotchQuota/zai、NotchQuota/kimi、NotchQuota/deepseek。OpenCode Go 从 `~/.config/quotaisle/opencode_go.json` 读取 workspaceId 和 authCookie。首次读取时，采集器会将 `~/.config/notchquota` 下对应的普通文件迁入新目录。同名时以新目录的文件为准。
+三个 API Key 可放在 `~/.config/quotaisle/keys.env`，每行一个 `KEY=VALUE`，或使用原钥匙串服务 NotchQuota/zai、NotchQuota/kimi、NotchQuota/deepseek。DeepSeek 默认月预算为 ¥100（可在设置窗口调整），每月 1 号归零并按余额下降自动累计本月消费；如需补齐首次启用前当月已花金额，可在 `keys.env` 中选填 `DEEPSEEK_MONTH_BASELINE=YYYY-MM:金额`（仅在对应自然月生效）。OpenCode Go 从 `~/.config/quotaisle/opencode_go.json` 读取 workspaceId 和 authCookie。首次读取时，采集器会将 `~/.config/notchquota` 下对应的普通文件迁入新目录。同名时以新目录的文件为准。
 
 Antigravity 优先读取桌面版的本地额度接口。桌面接口不可用时，采集器使用本机 agy CLI 1.5.22 起提供的 `agy usage --json`，通过已有登录状态静默查询。查询超时、需要登录或缺少该子命令时，卡片显示上次有效额度和采样时间，没有历史数据时显示「暂不可用」，下一轮会再试。卡片显示 Gemini 与 Claude/GPT 共享额度池，未提供周额度时只显示 5 小时窗口。应用在本机查询各平台，每分钟安排采集，按平台缓存并在锁屏或睡眠时暂停。悬停展开时显示最近一轮的采集结果。Claude 的采集只读取用量。
 

@@ -83,6 +83,12 @@ final class AppController: NSObject, NSApplicationDelegate {
             name: .quotaTriggerModeDidChange,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(deepseekBudgetChanged),
+            name: .deepseekMonthlyBudgetDidChange,
+            object: nil
+        )
         refresh()
         startRefreshTimer()
         setupActivityGates()
@@ -590,6 +596,17 @@ final class AppController: NSObject, NSApplicationDelegate {
     @objc private func cardVisibilityChanged() {
         #if QUOTA_LIVE_ACTIVITIES
         activityWindow?.store.reorder()
+        #endif
+        guard isOpen else { return }
+        renderPanel(updateFrame: true)
+    }
+
+    @objc private func deepseekBudgetChanged() {
+        #if QUOTA_LIVE_ACTIVITIES
+        if #available(macOS 27.3, *), let store = activityWindow?.store {
+            store.objectWillChange.send()
+            QuotaActivityController.shared.update(from: store)
+        }
         #endif
         guard isOpen else { return }
         renderPanel(updateFrame: true)

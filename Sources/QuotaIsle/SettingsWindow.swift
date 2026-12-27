@@ -41,20 +41,22 @@ enum LaunchAtLogin {
 
 // 设置窗口:左侧品牌区(图标/名称/版本/退出),右侧设置列表(自启/触发方式/卡片选择)
 // 关窗口不会退出 app(刘海功能继续运行),只有点"完全退出"才终止进程
-final class SettingsWindowController: NSObject, NSWindowDelegate {
+final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     static let shared = SettingsWindowController()
     private var window: NSWindow?
     private var launchSwitch: NSSwitch?
+    private var budgetField: NSTextField?
 
     func show() {
         if let w = window {
+            syncBudgetField()
             w.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
         // 左右分栏:不再纵向堆叠,内容多时高度可控
-        let W: CGFloat = 620, H: CGFloat = 436
+        let W: CGFloat = 620, H: CGFloat = 496
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: W, height: H),
                          styleMask: [.titled, .closable],
                          backing: .buffered, defer: false)
@@ -151,7 +153,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         visibleHint.frame.origin = NSPoint(x: contentX + pad + 2, y: H - 52)
 
         let topRowH: CGFloat = 60
-        let listY = pad + topRowH * 2 + 14 * 2 + 10
+        let rowGap: CGFloat = 12
+        let listY = pad + (topRowH + rowGap) * 3 + 6
         let listH = visibleHint.frame.minY - 10 - listY
         let scroll = NSScrollView(frame: NSRect(x: contentX + pad, y: listY, width: rowW, height: listH))
         scroll.hasVerticalScroller = true
@@ -191,8 +194,44 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             return l
         }
 
+        // ── DeepSeek 月预算行 ──
+        let budgetY = pad + (topRowH + rowGap) * 2
+        let budgetRow = makeRow(y: budgetY)
+        let budgetMain = rowMainLabel("DeepSeek 月预算")
+        let budgetHint = rowHintLabel("每月 1 号归零，按余额变化累计")
+        let pillW: CGFloat = 108, pillH: CGFloat = 28
+        let budgetPill = NonDraggableView(frame: NSRect(
+            x: rowW - pillW - 14, y: (topRowH - pillH) / 2, width: pillW, height: pillH))
+        budgetPill.wantsLayer = true
+        budgetPill.layer?.backgroundColor = NSColor(white: 0, alpha: 0.30).cgColor
+        budgetPill.layer?.cornerRadius = 7
+        budgetPill.layer?.borderColor = NSColor(white: 1, alpha: 0.10).cgColor
+        budgetPill.layer?.borderWidth = 0.5
+
+        let currencyLbl = NSTextField(labelWithString: "¥")
+        currencyLbl.font = .systemFont(ofSize: 12, weight: .medium)
+        currencyLbl.textColor = NSColor(white: 0.56, alpha: 1)
+        currencyLbl.sizeToFit()
+        currencyLbl.frame.origin = NSPoint(x: 9, y: (pillH - currencyLbl.frame.height) / 2)
+
+        let field = NSTextField(frame: NSRect(x: 24, y: 5, width: pillW - 34, height: 18))
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        field.textColor = .white
+        field.alignment = .right
+        field.placeholderString = "100"
+        field.delegate = self
+        field.target = self
+        field.action = #selector(commitBudgetAction)
+        budgetField = field
+        syncBudgetField()
+        [currencyLbl, field].forEach { budgetPill.addSubview($0) }
+        [budgetMain, budgetHint, budgetPill].forEach { budgetRow.addSubview($0) }
+
         // ── 开机自启行 ──
-        let launchY = pad + topRowH + 14
+        let launchY = pad + topRowH + rowGap
         let launchRow = makeRow(y: launchY)
         let launchMain = rowMainLabel("开机时自动启动")
         let launchHint = rowHintLabel("登录后自动常驻")
@@ -217,7 +256,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
                                           y: (topRowH - modeSwitch.frame.height) / 2)
         [triggerMain, triggerHint, modeSwitch].forEach { triggerRow.addSubview($0) }
 
-        [sidebar, sep, scroll, visibleTitle, visibleHint, launchRow, triggerRow].forEach { root.addSubview($0) }
+        [sidebar, sep, scroll, visibleTitle, visibleHint, budgetRow, launchRow, triggerRow].forEach { root.addSubview($0) }
 
         w.contentView = root
         window = w
@@ -308,10 +347,45 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         NSWorkspace.shared.open(URL(string: "https://github.com/git-qiaozq/QuotaIsle")!)
     }
 
+    // ── DeepSeek 月预算输入 ──
+    private func syncBudgetField() {
+        let val = QuotaDisplayPreferences.deepseekMonthlyBudget
+        budgetField?.stringValue = val.truncatingRemainder(dividingBy: 1) == 0
+            ? String(format: "%.0f", val)
+            : String(format: "%.2f", val)
+    }
+
+    @objc private func commitBudgetAction() {
+        commitBudget(beepOnInvalid: true)
+        window?.makeFirstResponder(nil)
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        guard (obj.object as? NSTextField) === budgetField else { return }
+        commitBudget(beepOnInvalid: false)
+    }
+
+    private func commitBudget(beepOnInvalid: Bool) {
+        guard let field = budgetField else { return }
+        let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let value = Double(trimmed), value.isFinite, value > 0 {
+            QuotaDisplayPreferences.deepseekMonthlyBudget = value
+        } else if beepOnInvalid {
+            NSSound.beep()
+        }
+        syncBudgetField()
+    }
+
     func windowWillClose(_ notification: Notification) {
+        commitBudget(beepOnInvalid: false)
         window = nil
         launchSwitch = nil
+        budgetField = nil
     }
+}
+
+private final class NonDraggableView: NSView {
+    override var mouseDownCanMoveWindow: Bool { false }
 }
 
 final class CardOrderListView: NSView {

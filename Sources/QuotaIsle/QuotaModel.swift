@@ -17,13 +17,17 @@ struct QuotaMetric: Decodable {
     }
 }
 
-// DeepSeek 余额(按量付费):无套餐比例,只有账户余额
+// DeepSeek 余额(按量付费):账户余额 + 本机自然月消费统计
 struct BalanceInfo: Decodable {
     let currency: String
     let total: String
     let granted: String
     let toppedUp: String
     let isAvailable: Bool
+    let month: String?
+    let monthSpent: Double?
+    let trackedDays: Int?
+    let monthComplete: Bool?
 
     enum CodingKeys: String, CodingKey {
         case currency
@@ -31,6 +35,10 @@ struct BalanceInfo: Decodable {
         case granted
         case toppedUp = "topped_up"
         case isAvailable = "is_available"
+        case month
+        case monthSpent = "month_spent"
+        case trackedDays = "tracked_days"
+        case monthComplete = "month_complete"
     }
 }
 
