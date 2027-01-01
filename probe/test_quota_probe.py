@@ -312,7 +312,7 @@ class AntigravityUsageTests(unittest.TestCase):
     def test_signed_out_without_history_does_not_interrupt_other_providers(self):
         signed_out = subprocess.CompletedProcess([], 1, stdout="", stderr="Please sign in to view account usage")
         run = self.standalone_cli(self.cli_help, signed_out)
-        others = ["codex", "claude", "hermes", "kimi", "deepseek", "opencode_go", "cursor"]
+        others = ["codex", "claude", "hermes", "kimi", "deepseek", "opencode_go", "cursor", "grok"]
         for name in others:
             self.stack.enter_context(mock.patch.object(quota_probe, "probe_" + name, return_value={
                 "id": name.replace("_", "-"), "status": "ok",
@@ -520,6 +520,151 @@ class KimiUsageTests(unittest.TestCase):
         self.assertEqual([m["label"] for m in metrics], ["5h 窗口", "周窗口"])
         self.assertEqual(metrics[0]["used_pct"], 25.0)
         self.assertEqual(metrics[1]["used_pct"], 40.0)
+
+
+class GrokUsageTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.cache = Path(directory.name, "grok.json")
+        self.home = Path(directory.name, "grokhome")
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(mock.patch.object(quota_probe, "_GROK_CACHE", self.cache))
+        self.clock = self.stack.enter_context(
+            mock.patch.object(quota_probe, "_now", return_value=1_798_790_400.0))
+        self.stack.enter_context(mock.patch.dict(os.environ, {"GROK_HOME": str(self.home)}, clear=False))
+
+    def expire_cache(self):
+        self.clock.return_value += quota_probe._GROK_TTL + 1
+
+    def billing(self, percent=1.0, period="USAGE_PERIOD_TYPE_WEEKLY", products=None):
+        if products is None:
+            products = [{"product": "GrokBuild", "usagePercent": percent}]
+        return {"config": {
+            "currentPeriod": {
+                "type": period,
+                "start": "2027-01-01T09:01:38.981+00:00",
+                "end": "2027-01-08T09:01:38.981+00:00",
+            },
+            "creditUsagePercent": percent,
+            "productUsage": products,
+            "additionalUsageLimit": {"state": "STATE_NONE", "spent": {"val": 0}},
+        }}
+
+    def stub_api(self, billing, user=None, fail_after=None):
+        calls = {"n": 0}
+
+        def get(path, token):
+            calls["n"] += 1
+            if fail_after is not None and calls["n"] > fail_after:
+                raise quota_probe._GrokNetError("网络波动")
+            if path.startswith("/billing"):
+                if isinstance(billing, Exception):
+                    raise billing
+                return billing
+            if isinstance(user, Exception):
+                raise user
+            return user or {"subscriptionTier": "GrokPro"}
+
+        self.stack.enter_context(mock.patch.object(quota_probe, "_grok_load_token", return_value="token"))
+        self.stack.enter_context(mock.patch.object(quota_probe, "_grok_get", side_effect=get))
+        return calls
+
+    def test_weekly_window_uses_plan_name_and_skips_single_product(self):
+        self.stub_api(self.billing())
+        result = quota_probe.probe_grok()
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["plan"], "Pro")
+        self.assertEqual(result["detail"], "实时")
+        self.assertEqual(result["url"], "https://grok.com/dashboard")
+        self.assertEqual(len(result["metrics"]), 1)
+        metric = result["metrics"][0]
+        self.assertEqual(metric["label"], "周窗口")
+        self.assertEqual(metric["used_pct"], 1.0)
+        self.assertEqual(metric["reset_at"], quota_probe._grok_parse_time("2027-01-08T09:01:38.981+00:00"))
+        self.assertTrue(metric["reset"])
+        self.assertNotIn("_fallback", result)
+        self.assertEqual(self.cache.stat().st_mode & 0o777, 0o600)
+
+    def test_multiple_products_and_monthly_window(self):
+        billing = self.billing(40, "USAGE_PERIOD_TYPE_MONTHLY", [
+            {"product": "GrokBuild", "usagePercent": 30},
+            {"product": "GrokChat", "usagePercent": 10},
+            {"product": "", "usagePercent": 99},
+        ])
+        self.stub_api(billing, {"subscriptionTier": "SuperGrok"})
+        result = quota_probe.probe_grok()
+        self.assertEqual(result["plan"], "Super")
+        self.assertEqual([item["label"] for item in result["metrics"]], ["月窗口", "Build", "Chat"])
+        self.assertEqual(result["metrics"][1]["used_pct"], 30)
+
+    def test_subscription_lookup_failure_keeps_usage(self):
+        self.stub_api(self.billing(12), quota_probe._GrokNetError("网络波动"))
+        result = quota_probe.probe_grok()
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["plan"], "Grok")
+        self.assertEqual(result["metrics"][0]["used_pct"], 12)
+
+    def test_missing_login_and_invalid_percent(self):
+        self.stack.enter_context(mock.patch.object(
+            quota_probe, "_grok_load_token",
+            side_effect=quota_probe._GrokAuthError("未登录 Grok")))
+        result = quota_probe.probe_grok()
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["detail"], "未登录 Grok")
+        self.assertEqual(result["metrics"], [])
+        self.assertFalse(self.cache.exists())
+        self.assertEqual(quota_probe._grok_metrics_from_config({
+            "creditUsagePercent": True,
+            "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY"},
+        }), [])
+
+    def test_expired_login_is_not_replaced_by_cached_usage(self):
+        self.stub_api(self.billing(20))
+        first = quota_probe.probe_grok()
+        self.assertEqual(first["metrics"][0]["used_pct"], 20)
+        self.expire_cache()
+        self.stack.enter_context(mock.patch.object(
+            quota_probe, "_grok_get",
+            side_effect=quota_probe._GrokAuthError("登录已过期(请打开一次 Grok)")))
+        result = quota_probe.probe_grok()
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["detail"], "登录已过期(请打开一次 Grok)")
+        self.assertEqual(result["metrics"], [])
+
+    def test_network_failure_keeps_last_sample(self):
+        calls = self.stub_api(self.billing(25), {"subscriptionTier": "SuperGrok"}, fail_after=2)
+        first = quota_probe.probe_grok()
+        self.expire_cache()
+        second = quota_probe.probe_grok()
+        self.assertEqual(first["plan"], "Super")
+        self.assertEqual(second["status"], "ok")
+        self.assertEqual(second["metrics"], first["metrics"])
+        self.assertEqual(second["sampledAt"], first["sampledAt"])
+        self.assertIn("上次结果", second["detail"])
+        self.assertGreater(calls["n"], 2)
+
+    def test_load_token_prefers_latest_expiry_and_missing_file(self):
+        self.home.mkdir()
+        (self.home / "auth.json").write_text(json.dumps({
+            "older": {"key": "old-token", "expires_at": "2026-01-01T00:00:00Z"},
+            "newer": {"key": " new-token ", "expires_at": "2027-06-01T00:00:00Z"},
+        }), encoding="utf-8")
+        self.assertEqual(quota_probe._grok_load_token(), "new-token")
+        (self.home / "auth.json").unlink()
+        with self.assertRaises(quota_probe._GrokAuthError):
+            quota_probe._grok_load_token()
+
+    def test_http_401_is_expired_login(self):
+        error = HTTPError(
+            "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+            401, "unauthorized", {}, io.BytesIO(b""))
+        self.addCleanup(error.close)
+        with mock.patch("urllib.request.urlopen", side_effect=error):
+            with self.assertRaises(quota_probe._GrokAuthError) as caught:
+                quota_probe._grok_get("/billing?format=credits", "token")
+        self.assertIn("过期", str(caught.exception))
 
 
 if __name__ == "__main__":

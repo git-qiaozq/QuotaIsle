@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 """
-quota_probe.py — 统一采集 Codex / Claude / Z.AI / Kimi / DeepSeek / OpenCode Go / Cursor / Antigravity 用量与余额。
+quota_probe.py — 统一采集 Codex / Claude / Z.AI / Kimi / DeepSeek / OpenCode Go / Cursor / Grok / Antigravity 用量与余额。
 输出一份 JSON 数组到 stdout，供 QuotaIsle 渲染。
 
 每个采集器都用 try/except 包住：单家失败不影响其它几家，
@@ -1600,12 +1600,286 @@ def probe_antigravity() -> dict:
     return result
 
 
+# ─────────────────────── Grok ───────────────────────
+# 本机 Grok 登录写在 ~/.grok/auth.json（可用 GROK_HOME 改目录）。
+# 额度接口与 Grok 客户端相同：周/月窗口的 creditUsagePercent 是 0–100 的已用比例。
+# 登录态约 6 小时过期，由 Grok 自己刷新；过期时提示打开一次 Grok，不在这里改写凭证。
+
+_GROK_URL = "https://grok.com/dashboard"
+_GROK_API = "https://cli-chat-proxy.grok.com/v1"
+_GROK_CACHE = Path(HOME, ".cache", "notchquota_grok.json")
+_GROK_TTL = 300
+_GROK_CACHE_VERSION = 1
+_GROK_PLANS = {
+    "GrokPro": "Pro",
+    "GrokProPlus": "Pro+",
+    "SuperGrok": "Super",
+    "SuperGrokPlus": "Super+",
+    "SuperGrokHeavy": "Heavy",
+    "GrokFree": "Free",
+    "Free": "Free",
+}
+_GROK_PRODUCTS = {
+    "GrokBuild": "Build",
+    "GrokChat": "Chat",
+    "GrokImagine": "Imagine",
+    "GrokVoice": "Voice",
+    "GrokApi": "API",
+    "GrokBot": "Bot",
+    "Cursor": "Cursor",
+}
+
+
+class _GrokAuthError(Exception):
+    pass
+
+
+class _GrokNetError(Exception):
+    pass
+
+
+def _grok_blank() -> dict:
+    return {
+        "id": "grok", "name": "Grok", "plan": "Grok",
+        "status": "error", "detail": "", "metrics": [],
+        "url": _GROK_URL,
+    }
+
+
+def _grok_parse_time(value) -> float:
+    if isinstance(value, bool) or value is None:
+        return 0
+    if isinstance(value, (int, float)):
+        number = float(value)
+        if number > 10_000_000_000:
+            number /= 1000
+        return number if number > 0 else 0
+    if not isinstance(value, str) or not value:
+        return 0
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0
+
+
+def _grok_number(value) -> float | None:
+    import math
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
+
+
+def _grok_window_label(period: str | None) -> str:
+    if period in ("weekly", "USAGE_PERIOD_TYPE_WEEKLY"):
+        return "周窗口"
+    if period in ("monthly", "USAGE_PERIOD_TYPE_MONTHLY"):
+        return "月窗口"
+    return "用量"
+
+
+def _grok_plan_name(tier) -> str:
+    if not isinstance(tier, str) or not tier.strip():
+        return "Grok"
+    return _GROK_PLANS.get(tier.strip(), tier.strip())
+
+
+def _grok_metric(label: str, used, reset_value) -> dict | None:
+    used_pct = _grok_number(used)
+    if used_pct is None or used_pct < 0:
+        return None
+    metric = {"label": label, "used_pct": round(used_pct, 2)}
+    reset_at = _grok_parse_time(reset_value)
+    if reset_at > 0:
+        metric["reset_at"] = reset_at
+        metric["reset"] = _human_reset(reset_at)
+    return metric
+
+
+def _grok_metrics_from_config(config: dict) -> list[dict]:
+    period = config.get("currentPeriod") if isinstance(config.get("currentPeriod"), dict) else {}
+    period_type = period.get("type") if isinstance(period.get("type"), str) else None
+    reset = period.get("end") or config.get("billingPeriodEnd")
+    metrics = []
+    window = _grok_metric(_grok_window_label(period_type), config.get("creditUsagePercent"), reset)
+    if window:
+        metrics.append(window)
+    products = config.get("productUsage")
+    if isinstance(products, list) and len(products) > 1:
+        for item in products:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("product")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            metric = _grok_metric(_GROK_PRODUCTS.get(name, name), item.get("usagePercent"), reset)
+            if metric:
+                metrics.append(metric)
+    return metrics
+
+
+def _grok_load_token() -> str:
+    path = Path(os.environ.get("GROK_HOME") or os.path.join(HOME, ".grok"), "auth.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise _GrokAuthError("未登录 Grok")
+    except (OSError, ValueError):
+        raise _GrokNetError("凭证读取失败")
+    records = []
+    if isinstance(data, dict) and isinstance(data.get("key"), str):
+        records.append(data)
+    elif isinstance(data, dict):
+        records.extend(item for item in data.values() if isinstance(item, dict))
+    best_token = ""
+    best_expiry = -1.0
+    for record in records:
+        token = record.get("key")
+        if not isinstance(token, str) or not token.strip():
+            continue
+        expiry = _grok_parse_time(record.get("expires_at"))
+        if not best_token or expiry >= best_expiry:
+            best_token = token.strip()
+            best_expiry = expiry
+    if not best_token:
+        raise _GrokAuthError("未登录 Grok")
+    return best_token
+
+
+def _grok_get(path: str, token: str) -> dict:
+    import ssl
+    import urllib.error
+    import urllib.request
+    request = urllib.request.Request(
+        _GROK_API + path,
+        headers={
+            "Authorization": "Bearer " + token,
+            "Accept": "application/json",
+            "User-Agent": "grok-cli",
+        },
+    )
+    cafile = os.environ.get("SSL_CERT_FILE") or "/etc/ssl/cert.pem"
+    context = ssl.create_default_context(cafile=cafile) if os.path.isfile(cafile) else None
+    kwargs = {"timeout": 15}
+    if context is not None:
+        kwargs["context"] = context
+    try:
+        with urllib.request.urlopen(request, **kwargs) as response:
+            body = json.load(response)
+    except urllib.error.HTTPError as error:
+        error.close()
+        if error.code in (401, 403):
+            raise _GrokAuthError("登录已过期(请打开一次 Grok)")
+        raise _GrokNetError(f"HTTP {error.code}")
+    except urllib.error.URLError:
+        raise _GrokNetError("网络波动")
+    except (TimeoutError, OSError, ValueError):
+        raise _GrokNetError("网络波动")
+    if not isinstance(body, dict):
+        raise _GrokNetError("响应无法解析")
+    return body
+
+
+def _probe_grok_fresh() -> dict:
+    out = _grok_blank()
+    try:
+        token = _grok_load_token()
+        billing = _grok_get("/billing?format=credits", token)
+        config = billing.get("config") if isinstance(billing.get("config"), dict) else billing
+        metrics = _grok_metrics_from_config(config if isinstance(config, dict) else {})
+        if not metrics:
+            out["detail"] = "暂无用量"
+            return out
+        plan = "Grok"
+        try:
+            user = _grok_get("/user?include=subscription", token)
+            plan = _grok_plan_name(user.get("subscriptionTier"))
+        except _GrokAuthError:
+            raise
+        except _GrokNetError:
+            pass
+        out.update(plan=plan, status="ok", detail="实时", metrics=metrics, sampledAt=_now())
+    except _GrokAuthError as error:
+        out["detail"] = str(error)
+    except _GrokNetError as error:
+        out["detail"] = str(error)
+        out["_fallback"] = True
+    return out
+
+
+def _grok_read_cache(max_age: float | None) -> dict | None:
+    try:
+        data = json.loads(_GROK_CACHE.read_text(encoding="utf-8"))
+        if data.get("status") != "ok" or data.get("_cache_version") != _GROK_CACHE_VERSION:
+            return None
+        sampled = data.get("sampledAt")
+        if isinstance(sampled, (int, float)) and not isinstance(sampled, bool):
+            age = _now() - float(sampled)
+        else:
+            age = _now() - _GROK_CACHE.stat().st_mtime
+        if max_age is not None and age >= max_age:
+            return None
+        data.pop("_cache_version", None)
+        data.setdefault("sampledAt", _now() - max(age, 0))
+        return data
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _grok_save_cache(result: dict) -> None:
+    import tempfile
+    try:
+        _GROK_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=_GROK_CACHE.parent) as directory:
+            staged = Path(directory, "sample.json")
+            cached = dict(result)
+            cached["_cache_version"] = _GROK_CACHE_VERSION
+            staged.write_text(json.dumps(cached, ensure_ascii=False), encoding="utf-8")
+            staged.chmod(0o600)
+            staged.replace(_GROK_CACHE)
+    except OSError:
+        pass
+
+
+def probe_grok() -> dict:
+    """Grok 套餐用量。5 分钟内复用上次成功结果；网络失败时继续显示上次结果。"""
+    forced = os.environ.get("NOTCHQUOTA_FORCE") == "1"
+    if not forced:
+        cached = _grok_read_cache(_GROK_TTL)
+        if cached:
+            age = max(0.0, _now() - float(cached.get("sampledAt") or _now()))
+            cached["detail"] = f"缓存{int(age // 60)}m"
+            return cached
+
+    result = _probe_grok_fresh()
+    fallback = result.pop("_fallback", False)
+    if result.get("status") == "ok":
+        result["sampledAt"] = result.get("sampledAt") or _now()
+        _grok_save_cache(result)
+        return result
+    if fallback:
+        cached = _grok_read_cache(None)
+        if cached:
+            sampled = cached.get("sampledAt")
+            stamp = ""
+            if isinstance(sampled, (int, float)) and not isinstance(sampled, bool) and sampled > 0:
+                stamp = datetime.fromtimestamp(sampled).strftime("%Y-%m-%d %H:%M")
+            cached["detail"] = f"显示上次结果 · {stamp}".rstrip(" ·")
+            return cached
+    return result
+
+
 def main():
     from concurrent.futures import ThreadPoolExecutor
     providers = [("codex", probe_codex), ("claude", probe_claude), ("hermes", probe_hermes),
                  ("kimi", probe_kimi), ("deepseek", probe_deepseek),
                  ("opencode-go", probe_opencode_go), ("cursor", probe_cursor),
-                 ("antigravity", probe_antigravity)]
+                 ("grok", probe_grok), ("antigravity", probe_antigravity)]
 
     def collect(provider):
         key, read = provider

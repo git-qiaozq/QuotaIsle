@@ -45,6 +45,7 @@ enum QuotaDisplayPreferences {
         QuotaCardOption(id: "deepseek", name: "DeepSeek"),
         QuotaCardOption(id: "opencode-go", name: "OpenCode Go"),
         QuotaCardOption(id: "cursor", name: "Cursor"),
+        QuotaCardOption(id: "grok", name: "Grok"),
         QuotaCardOption(id: "antigravity", name: "Antigravity"),
     ]
 
