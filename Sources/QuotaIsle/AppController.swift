@@ -32,7 +32,6 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var pendingPanelRefresh = false
 
     private let panelWidth: CGFloat = 350
-    private let hideInset: CGFloat = 8             // 收起时藏到屏幕顶外的余量
     private let closeDelay: TimeInterval = 0.0     // 鼠标移出后立即收起(0延迟,下一tick执行避免过渡抖动)
 
     private func cameraBand(on screen: NSScreen) -> NSRect? {
@@ -188,10 +187,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     // ── 热区矩形:按触发方式计算 ──
     // 灵动岛模式使用屏幕上方两侧可用区域之间的空隙。
     // 角落模式:贴死屏幕左上/右上角的一小块,光标甩进角落即触发(类触发角)
-    // 角落触发时面板贴哪一侧(决定展开位置与辐射动画锚点)
-    private enum PanelCorner {
-        case left, right
-    }
+    // 角落触发时面板贴哪一侧(决定展开位置与展开锚点)
     private var cornerMode: PanelCorner? {
         switch QuotaDisplayPreferences.triggerMode {
         case .notch: return nil
@@ -290,11 +286,11 @@ final class AppController: NSObject, NSApplicationDelegate {
         islandMouseMonitors.removeAll()
     }
 
-    // ── 面板:初始不加入显示列表,屏幕外坐标只用于展开/收起动画 ──
+    // ── 面板:初始不加入显示列表,展开前定位到最终位置 ──
     private func setupPanel(screen: NSScreen) {
         let sf = screen.frame
         let rect = NSRect(x: sf.midX - panelWidth / 2,
-                          y: sf.maxY + hideInset,
+                          y: sf.maxY,
                           width: panelWidth, height: 400)
         panelWindow = NotchWindow(contentRect: rect, styleMask: .borderless,
                                   backing: .buffered, defer: false)
@@ -349,81 +345,34 @@ final class AppController: NSObject, NSApplicationDelegate {
         currentTargetFrame = target
         debugLog("OPEN target=\(target) capsule=\(capsule)")
         panelWindow.setFrame(target, display: false)
-        if let corner {
-            panelView.clearIslandMask()
-            panelWindow.hasShadow = true
-            playRadiateFromCorner(corner)
-        } else {
-            resetRadiateState()
-            animateIsland(capsule, opening: true)
-        }
+        transitionPanel(capsule: capsule, opening: true)
     }
 
     private func closePanel() {
         guard isOpen else { return }
         isOpen = false
         animationGeneration += 1
-        let gen = animationGeneration
         currentTargetFrame = nil
         if cornerMode != nil { stopPolling() }
         guard let screen = triggerScreen else {
             panelWindow.orderOut(nil)
+            panelView.clearTransition()
             return
         }
-        if let corner = openedCorner {
-            let cur = panelWindow.frame
-            let hidden = NSRect(x: cur.minX, y: screen.frame.maxY + hideInset, width: cur.width, height: cur.height)
-            // 缩回角落 + 淡出(显式动画:AppKit 的 layer-backed 视图不支持隐式动画)
-            guard let layer = panelWindow.contentView?.layer else {
-                panelWindow.orderOut(nil)
-                panelWindow.setFrame(hidden, display: false)
-                return
-            }
-            setRadiateAnchor(corner)
-            // 从当前展示状态开始缩(展开动画中途收起也能平滑接管)
-            let fromT = layer.presentation()?.transform ?? layer.transform
-            let fromO = layer.presentation()?.opacity ?? layer.opacity
-            let small = CATransform3DMakeScale(0.1, 0.1, 1)
-
-            let shrink = CABasicAnimation(keyPath: "transform")
-            shrink.fromValue = NSValue(caTransform3D: fromT)
-            shrink.toValue = NSValue(caTransform3D: small)
-            shrink.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            let fadeOut = CABasicAnimation(keyPath: "opacity")
-            fadeOut.fromValue = fromO
-            fadeOut.toValue = 0
-            fadeOut.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            let group = CAAnimationGroup()
-            group.animations = [shrink, fadeOut]
-            group.duration = 0.28
-
-            layer.removeAllAnimations()   // 打断可能未完的展开动画
-            // 模型值设为终态,动画播完移除后不跳变
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layer.transform = small
-            layer.opacity = 0
-            CATransaction.commit()
-            layer.add(group, forKey: "radiateOut")
-
-            // 动画结束后真正隐藏,避免 macOS 27 把屏幕外窗口纳入空间缩略图。
-            // 代次不符说明面板已重新展开,不能再隐藏;内容层到下次展开时才复位。
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak self] in
-                guard let self = self, !self.isOpen, gen == self.animationGeneration else { return }
-                self.panelWindow.orderOut(nil)
-                self.panelWindow.setFrame(hidden, display: false)
-            }
-        } else {
-            animateIsland(islandCapsules(on: screen).resting, opening: false)
-        }
+        transitionPanel(capsule: islandCapsules(on: screen).resting, opening: false)
     }
 
-    private func animateIsland(_ capsule: NSRect, opening: Bool) {
+    // 窗口保持最终尺寸。只裁剪内容，鼠标热区和文字排版不随动画改变。
+    private func transitionPanel(capsule: NSRect, opening: Bool) {
         let generation = animationGeneration
-        let finish = { [weak self] in
+        panelWindow.hasShadow = false
+        panelWindow.contentView?.layoutSubtreeIfNeeded()
+        let compact = panelView.convert(panelWindow.convertFromScreen(capsule), from: nil)
+        panelView.transition(corner: openedCorner, capsule: compact, opening: opening,
+                             reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) { [weak self] in
             guard let self, self.animationGeneration == generation else { return }
             if !opening { self.panelWindow.orderOut(nil) }
-            self.panelView.clearIslandMask()
+            self.panelView.clearTransition()
             self.panelWindow.hasShadow = true
             if opening {
                 self.panelWindow.invalidateShadow()
@@ -431,104 +380,7 @@ final class AppController: NSObject, NSApplicationDelegate {
                 self.startPolling()
             }
         }
-
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            if opening { panelWindow.orderFrontRegardless() }
-            finish()
-            return
-        }
-        panelWindow.hasShadow = false
-        panelWindow.contentView?.layoutSubtreeIfNeeded()
-        let compactRect = panelView.convert(panelWindow.convertFromScreen(capsule), from: nil)
-        panelView.animateIslandMask(capsule: compactRect, opening: opening, completion: finish)
         if opening { panelWindow.orderFrontRegardless() }
-    }
-
-    // ── 角落辐射动画 ──
-    // 窗口直接放在目标位,只对内容层做 transform(窗口 frame 不动,活跃区判断不受影响)
-    private func playRadiateFromCorner(_ corner: PanelCorner) {
-        guard let contentView = panelWindow.contentView, let layer = contentView.layer else {
-            panelWindow.orderFrontRegardless()
-            startPolling()
-            return
-        }
-        setRadiateAnchor(corner)
-        // 若是在收起动画中途重新展开,从当前展示状态接着放大,避免跳变
-        let interrupted = layer.animation(forKey: "radiateOut") != nil
-        let startT = interrupted
-            ? (layer.presentation()?.transform ?? CATransform3DMakeScale(0.12, 0.12, 1))
-            : CATransform3DMakeScale(0.12, 0.12, 1)
-        let startO: Float = interrupted ? (layer.presentation()?.opacity ?? 0) : 0
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.removeAllAnimations()
-        layer.transform = CATransform3DIdentity
-        layer.opacity = 1
-        CATransaction.commit()
-
-        // 缩放:角落一点 → 轻微过冲 → 归位(Dynamic Island 式弹性)
-        let expand = CAKeyframeAnimation(keyPath: "transform")
-        expand.values = [
-            NSValue(caTransform3D: startT),
-            NSValue(caTransform3D: CATransform3DMakeScale(1.05, 1.05, 1)),
-            NSValue(caTransform3D: CATransform3DIdentity),
-        ]
-        expand.keyTimes = [0, 0.7, 1]
-        expand.duration = 0.44
-        expand.timingFunctions = [
-            CAMediaTimingFunction(name: .easeOut),
-            CAMediaTimingFunction(name: .easeInEaseOut),
-        ]
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = startO
-        fade.toValue = 1
-        fade.duration = 0.24
-        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        let group = CAAnimationGroup()
-        group.animations = [expand, fade]
-        group.duration = 0.44
-        layer.add(group, forKey: "radiateIn")
-        panelWindow.orderFrontRegardless()   // 首帧动画准备好后再显示,避免整块面板闪现
-
-        // 动画结束后还原锚点/启动兜底轮询;代次不符说明已被更新的展开/收起接管
-        let gen = animationGeneration
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.46) { [weak self] in
-            guard let self = self, self.isOpen, gen == self.animationGeneration else { return }
-            self.resetRadiateState()
-            self.startPolling()
-        }
-    }
-
-    // 内容层锚点钉到角落(辐射源)或还原到中心;不触发隐式动画
-    private func setRadiateAnchor(_ corner: PanelCorner?) {
-        guard let contentView = panelWindow.contentView, let layer = contentView.layer else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        switch corner {
-        case .right:
-            layer.anchorPoint = CGPoint(x: 1, y: 1)
-            layer.position = CGPoint(x: contentView.frame.maxX, y: contentView.frame.maxY)
-        case .left:
-            layer.anchorPoint = CGPoint(x: 0, y: 1)
-            layer.position = CGPoint(x: contentView.frame.minX, y: contentView.frame.maxY)
-        case nil:
-            layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-            layer.position = CGPoint(x: contentView.frame.midX, y: contentView.frame.midY)
-        }
-        CATransaction.commit()
-    }
-
-    // 动画结束/被打断后,把内容层恢复为无变换、不透明、锚点居中的常态
-    private func resetRadiateState() {
-        guard let contentView = panelWindow.contentView, let layer = contentView.layer else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.removeAllAnimations()
-        layer.transform = CATransform3DIdentity
-        layer.opacity = 1
-        layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-        layer.position = CGPoint(x: contentView.frame.midX, y: contentView.frame.midY)
-        CATransaction.commit()
     }
 
     // ── 光标是否还在「刘海热区 ∪ 面板」连续活跃区内 ──
@@ -630,7 +482,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func renderPanel(updateFrame: Bool = false) {
-        if updateFrame, panelView.isAnimatingIsland {
+        if updateFrame, panelView.isTransitioning {
             pendingPanelRefresh = true
             return
         }
@@ -649,7 +501,7 @@ final class AppController: NSObject, NSApplicationDelegate {
                               width: target.width,
                               height: newHeight)
         currentTargetFrame = newFrame
-        panelWindow.setFrame(newFrame, display: true, animate: true)
+        panelWindow.setFrame(newFrame, display: true, animate: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 
     private func openURL(_ s: String) {

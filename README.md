@@ -2,6 +2,8 @@
 
 默认将指针移到 Mac 屏幕右上角，即可展开额度面板，查看已选平台的用量、余额和重置时间。在访达中再次打开运行中的 QuotaIsle 即可进入设置。选择「灵动岛悬停」后，指针停留 0.5 秒，胶囊会先向两侧变宽，再展开下方的卡片。提前移开会取消计时。指针可以移进卡片操作，离开灵动岛和面板后，卡片会缩回胶囊。「左上角」和「右上角」在指针移入时立即展开。
 
+三种触发方式共用「棱镜」动画。面板从触发位置向外展开，青紫色光沿边缘扫过，卡片依次落位，进度条从 0 填充至实际用量。面板保持打开时，数据刷新直接显示最新值。指针中途离开或返回时，面板从当前位置折返。开启 macOS「减少动态效果」后，面板直接显示或隐藏。
+
 ## 安装悬停版
 
 支持 macOS 13 或以上版本。源码构建需要 Swift 5.9 或以上版本、Xcode Command Line Tools 和 Python 3。打开终端执行下面的命令。
@@ -46,6 +48,15 @@ Antigravity 优先读取桌面版的本地额度接口。桌面接口不可用�
 ~~~sh
 swift build -c release
 python3 -B -m unittest discover -s probe
+~~~
+
+在 macOS 图形会话中，可单独编译并运行面板动画测试。默认离屏采样，添加 `--preview` 可在主屏幕依次预览右上角、灵动岛和左上角。两种模式都使用模拟数据，不启动采集器。
+
+~~~sh
+mkdir -p .build
+swiftc -parse-as-library Sources/QuotaIsle/{PanelView,DisplayPreferences,QuotaModel}.swift scripts/PanelMotionTests.swift -o .build/PanelMotionTests
+.build/PanelMotionTests
+.build/PanelMotionTests --preview
 ~~~
 
 GitHub Actions 的 **Build native Live Activity** 支持手动触发，用包含 macOS 27.3 SDK 的托管 Mac 检查主程序、扩展及应用包结构。

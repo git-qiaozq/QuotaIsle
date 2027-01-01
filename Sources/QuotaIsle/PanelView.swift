@@ -1,12 +1,15 @@
 import AppKit
 
-// 下拉面板的内容视图：标题 + 三张服务卡片
+enum PanelCorner { case left, right }
+
+// 下拉面板的内容视图：标题 + 服务卡片
 final class PanelView: NSView {
     #if QUOTA_LIVE_ACTIVITIES
     var openActivityDetails: (() -> Void)?
     @objc private func showActivityDetails() { openActivityDetails?() }
     #endif
     private let stack = NSStackView()
+    private let panelRadius: CGFloat = 22
     private var onClickURL: ((String) -> Void)?
     // 顶部留给刘海融合的空白高度;角落触发模式下为 0
     var notchInset: CGFloat {
@@ -24,10 +27,11 @@ final class PanelView: NSView {
         wantsLayer = true
         // 纯黑不透明背景,四角大圆角药丸形(刘海嵌在顶部中央)
         layer?.backgroundColor = NSColor(white: 0.04, alpha: 1).cgColor
-        layer?.cornerRadius = 22
+        layer?.cornerRadius = panelRadius
         layer?.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
                                  .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
 
+        stack.wantsLayer = true
         stack.orientation = .vertical
         stack.spacing = 10
         // 顶部内边距 = 刘海高度 + 常规间距 → 内容沉到刘海底边以下
@@ -44,59 +48,189 @@ final class PanelView: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    var isAnimatingIsland: Bool { layer?.mask != nil }
+    // 遮罩和光边共用同一条轨迹。折返时保留上一帧几何，避免跳回起点。
+    private var rim: CAGradientLayer?
+    private var initialFrame: CGRect?
+    var isTransitioning: Bool { layer?.mask != nil }
 
-    func animateIslandMask(capsule: NSRect, opening: Bool, completion: @escaping () -> Void) {
-        guard let shell = layer else { completion(); return }
-        let full = bounds.size
-        let compact = NSSize(width: min(capsule.width, full.width), height: min(capsule.height, full.height))
+    func transition(corner: PanelCorner?, capsule: CGRect, opening: Bool, reduceMotion: Bool,
+                    completion: @escaping () -> Void) {
+        guard !reduceMotion, let shell = layer, !bounds.isEmpty else {
+            clearTransition()
+            for card in cards { card.finishProgress() }
+            completion()
+            return
+        }
+        let pivot: CGFloat = corner == .left ? 0 : (corner == .right ? 1 : 0.5)
+        let top: CGFloat = isFlipped ? 0 : 1
+        let size = corner == nil
+            ? CGSize(width: min(bounds.width, capsule.width), height: min(bounds.height, capsule.height))
+            : CGSize(width: 26, height: 26)
+        let compact = CGRect(x: (bounds.width - size.width) * pivot,
+                             y: corner == nil ? capsule.minY : (bounds.height - size.height) * top,
+                             width: size.width, height: size.height)
+        let interrupted = isTransitioning
         let visible = shell.mask?.presentation()
-        if shell.mask != nil, visible == nil { completion(); return }  // 在首帧绘制前已折返
-        let start = visible?.bounds.size ?? (opening ? compact : full)
-        let startRadius = visible?.cornerRadius ?? (opening ? compact.height / 2 : shell.cornerRadius)
-        let end = opening ? full : compact
-        let endRadius = opening ? shell.cornerRadius : compact.height / 2
-        let panelTop = isFlipped ? bounds.minY : bounds.maxY
-        let capsuleTop = isFlipped ? capsule.minY : capsule.maxY
-        let startY = visible?.position.y ?? (opening ? capsuleTop : panelTop)
-        let endY = opening ? panelTop : capsuleTop
-        let mask = shell.mask ?? CALayer()
+        let start = visible?.frame ?? initialFrame ?? (opening ? compact : bounds)
+        let end = opening ? bounds : compact
+        let radius = visible?.cornerRadius ?? min(start.height / 2, panelRadius)
+        let duration = opening ? (interrupted ? 0.24 : 0.46) : 0.22
+        let fromLight = rim?.presentation()?.opacity ?? 0
+        let locations = rim?.presentation()?.locations
+        let contentOpacity = stack.layer?.presentation()?.opacity ?? (opening ? 0 : 1)
 
-        // 展开时覆盖放大的系统岛，收起时落回静止胶囊。卡片一直按最终尺寸排版。
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         CATransaction.setCompletionBlock(completion)
-        mask.removeAllAnimations()
-        mask.anchorPoint = CGPoint(x: 0.5, y: isFlipped ? 0 : 1)
-        mask.position = CGPoint(x: bounds.midX, y: endY)
-        mask.bounds = CGRect(origin: .zero, size: end)
-        mask.backgroundColor = NSColor.black.cgColor
-        mask.cornerRadius = endRadius
-        mask.contentsScale = shell.contentsScale
-        shell.mask = mask
+        rim?.removeFromSuperlayer()
+        initialFrame = start
+        // 动画中由遮罩独自裁圆角，避免小胶囊的光边被面板原有圆角裁掉。
+        shell.cornerRadius = 0
 
-        let fast = CAMediaTimingFunction(controlPoints: 0.16, 0.85, 0.25, 1)
-        let slow = CAMediaTimingFunction(controlPoints: 0.42, 0, 0.35, 1)
-        func animate(_ key: String, from: CGFloat, to: CGFloat, curve: CAMediaTimingFunction) {
-            let animation = CABasicAnimation(keyPath: key)
-            animation.fromValue = from
-            animation.toValue = to
-            animation.duration = opening ? 0.36 : 0.24
-            animation.timingFunction = curve
-            mask.add(animation, forKey: key)
+        let mask = CALayer()
+        mask.backgroundColor = NSColor.black.cgColor
+        shell.mask = mask
+        let outline = CALayer()
+        let light = makeRim(outline: outline, mirrored: corner == .right, opening: opening,
+                            duration: duration, fromLight: fromLight, locations: locations)
+        shell.addSublayer(light)
+        rim = light
+
+        let quick = CAMediaTimingFunction(controlPoints: 0.08, 0.96, 0.18, 1)
+        let unfold = CAMediaTimingFunction(controlPoints: 0.38, 0, 0.16, 1)
+        for part in [mask, outline] {
+            part.contentsScale = shell.contentsScale
+            part.anchorPoint = CGPoint(x: pivot, y: top)
+            part.bounds = CGRect(origin: .zero, size: end.size)
+            part.position = CGPoint(x: end.minX + pivot * end.width, y: end.minY + top * end.height)
+            part.cornerRadius = opening ? panelRadius : compact.height / 2
+
+            func move(_ key: String, _ from: CGFloat, _ to: CGFloat, _ curve: CAMediaTimingFunction) {
+                guard from != to else { return }
+                let animation = CABasicAnimation(keyPath: key)
+                animation.fromValue = from
+                animation.toValue = to
+                animation.duration = duration
+                animation.timingFunction = curve
+                part.add(animation, forKey: key)
+            }
+            move("bounds.size.width", start.width, end.width, opening ? quick : unfold)
+            move("bounds.size.height", start.height, end.height, opening ? unfold : quick)
+            move("position.x", start.minX + pivot * start.width, part.position.x, quick)
+            move("position.y", start.minY + top * start.height, part.position.y, quick)
+            move("cornerRadius", radius, part.cornerRadius, unfold)
         }
-        animate("bounds.size.width", from: start.width, to: end.width, curve: opening ? fast : slow)
-        animate("bounds.size.height", from: start.height, to: end.height, curve: opening ? slow : fast)
-        if startY != endY { animate("position.y", from: startY, to: endY, curve: .init(name: .easeInEaseOut)) }
-        animate("cornerRadius", from: startRadius, to: endRadius, curve: .init(name: .easeInEaseOut))
+        // 先让标题获得足够宽度。收起时先隐去文字，避免缩到一半仍能看见残字。
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        if opening {
+            fade.values = interrupted ? [contentOpacity, 1] : [0, 0, 1]
+            fade.keyTimes = interrupted ? [0, 1] : [0, 0.34, 1]
+            fade.duration = 0.15
+        } else {
+            fade.values = [contentOpacity, 0, 0]
+            fade.keyTimes = [0, 0.38, 1]
+            fade.duration = duration
+        }
+        stack.layer?.add(fade, forKey: "contentFade")
+        CATransaction.commit()
+
+        // 填充可以晚于外框结束，不延迟窗口阴影恢复和鼠标轮询。
+        if opening && !interrupted { revealCards(from: pivot) }
+    }
+
+    private func makeRim(outline: CALayer, mirrored: Bool, opening: Bool, duration: TimeInterval,
+                         fromLight: Float, locations: [NSNumber]?) -> CAGradientLayer {
+        let light = CAGradientLayer()
+        light.frame = bounds
+        light.zPosition = 1
+        light.startPoint = CGPoint(x: mirrored ? 1 : 0, y: 1)
+        light.endPoint = CGPoint(x: mirrored ? 0 : 1, y: 0)
+        light.colors = [
+            NSColor(srgbRed: 0.42, green: 0.28, blue: 1, alpha: 1).cgColor,
+            NSColor(srgbRed: 0.23, green: 0.86, blue: 1, alpha: 1).cgColor,
+            NSColor(srgbRed: 0.87, green: 1, blue: 1, alpha: 1).cgColor,
+            NSColor(srgbRed: 0.55, green: 0.39, blue: 1, alpha: 1).cgColor,
+            NSColor(srgbRed: 1, green: 0.48, blue: 0.82, alpha: 1).cgColor
+        ]
+        outline.borderWidth = 1.6
+        outline.borderColor = NSColor.white.cgColor
+        outline.shadowColor = NSColor.white.cgColor
+        outline.shadowOffset = .zero
+        outline.shadowOpacity = 0.95
+        outline.shadowRadius = 5
+        light.mask = outline
+        light.opacity = 0
+
+        let sweep = CABasicAnimation(keyPath: "locations")
+        let early: [NSNumber] = [0, 0.08, 0.19, 0.36, 1]
+        let late: [NSNumber] = [0, 0.58, 0.81, 0.94, 1]
+        sweep.fromValue = locations ?? (opening ? early : late)
+        sweep.toValue = opening ? late : early
+        sweep.duration = duration
+        light.add(sweep, forKey: "sweep")
+        let pulse = CAKeyframeAnimation(keyPath: "opacity")
+        pulse.values = [fromLight, opening ? 0.98 : 0.40, 0]
+        pulse.keyTimes = [0, 0.30, 1]
+        pulse.duration = duration
+        light.add(pulse, forKey: "pulse")
+
+        return light
+    }
+
+    private var cards: [ClickableCard] {
+        stack.arrangedSubviews.compactMap { $0 as? ClickableCard }
+    }
+
+    private func revealCards(from pivot: CGFloat) {
+        let cards = self.cards
+        let now = CACurrentMediaTime()
+        CATransaction.begin()
+        // 只清理本次入场的卡片，刷新或重新展开时已替换的新卡片不受影响。
+        CATransaction.setCompletionBlock {
+            for card in cards { card.finishProgress() }
+        }
+        for (index, card) in cards.enumerated() {
+            guard let layer = card.layer else { continue }
+            // 卡片多时压缩间隔，整组始终在遮罩落定前完成。
+            let delay = 0.10 + Double(index) * min(0.045, 0.10 / Double(max(1, cards.count - 1)))
+            let slide = CAKeyframeAnimation(keyPath: "transform")
+            let dx = (pivot - 0.5) * 36
+            let dy: CGFloat = layer.superlayer?.isGeometryFlipped == true ? -18 : 18
+            slide.values = [
+                NSValue(caTransform3D: CATransform3DMakeTranslation(dx, dy, 0)),
+                NSValue(caTransform3D: CATransform3DMakeTranslation(-dx * 0.08, -dy * 0.10, 0)),
+                NSValue(caTransform3D: CATransform3DIdentity)
+            ]
+            slide.keyTimes = [0, 0.67, 1]
+            slide.timingFunctions = [.init(name: .easeOut), .init(name: .easeInEaseOut)]
+            slide.duration = 0.25
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.duration = 0.14
+            let arrival = CAAnimationGroup()
+            arrival.animations = [slide, fade]
+            arrival.beginTime = layer.convertTime(now, from: nil) + delay
+            arrival.fillMode = .backwards
+            arrival.duration = slide.duration
+            layer.add(arrival, forKey: "arrival")
+            for (row, bar) in card.progressBars.enumerated() {
+                bar.animateFill(at: now + delay + 0.06 + min(Double(row) * 0.025, 0.06))
+            }
+        }
         CATransaction.commit()
     }
 
-    func clearIslandMask() {
+    func clearTransition() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer?.mask?.removeAllAnimations()
         layer?.mask = nil
+        layer?.cornerRadius = panelRadius
+        stack.layer?.removeAnimation(forKey: "contentFade")
+        rim?.removeFromSuperlayer()
+        rim = nil
+        initialFrame = nil
+        for view in stack.arrangedSubviews { view.layer?.removeAnimation(forKey: "arrival") }
         CATransaction.commit()
     }
 
@@ -181,7 +315,7 @@ final class PanelView: NSView {
             v.addArrangedSubview(d)
         } else {
             for m in svc.metrics {
-                v.addArrangedSubview(makeMetricRow(m))
+                v.addArrangedSubview(makeMetricRow(m, in: card))
             }
             if !svc.detail.isEmpty {
                 let d = NSTextField(labelWithString: svc.detail)
@@ -313,11 +447,7 @@ final class PanelView: NSView {
             top.addArrangedSubview(pctLabel)
             metricBox.addArrangedSubview(top)
 
-            let bar = ProgressBar(usedPct: pct)
-            bar.translatesAutoresizingMaskIntoConstraints = false
-            bar.widthAnchor.constraint(equalToConstant: 276).isActive = true
-            bar.heightAnchor.constraint(equalToConstant: 5).isActive = true
-            metricBox.addArrangedSubview(bar)
+            metricBox.addArrangedSubview(card.makeProgressBar(usedPct: pct))
 
             v.addArrangedSubview(metricBox)
 
@@ -387,7 +517,7 @@ final class PanelView: NSView {
         }
     }
 
-    private func makeMetricRow(_ m: QuotaMetric) -> NSView {
+    private func makeMetricRow(_ m: QuotaMetric, in card: ClickableCard) -> NSView {
         let row = NSStackView()
         row.orientation = .vertical
         row.spacing = 3
@@ -422,11 +552,7 @@ final class PanelView: NSView {
 
         // 进度条(仅百分比型)
         if let pct = m.usedPct {
-            let bar = ProgressBar(usedPct: pct)
-            bar.translatesAutoresizingMaskIntoConstraints = false
-            bar.widthAnchor.constraint(equalToConstant: 276).isActive = true
-            bar.heightAnchor.constraint(equalToConstant: 5).isActive = true
-            row.addArrangedSubview(bar)
+            row.addArrangedSubview(card.makeProgressBar(usedPct: pct))
         }
         return row
     }
@@ -438,22 +564,66 @@ final class ProgressBar: NSView {
         usedPct < 70 ? .systemGreen : (usedPct < 90 ? .systemYellow : .systemRed)
     }
 
-    private let used: Double
-    init(usedPct: Double) { self.used = max(0, min(100, usedPct)); super.init(frame: .zero) }
+    private let fraction: CGFloat
+    private let fill = CALayer()
+
+    init(usedPct: Double) {
+        fraction = CGFloat(min(100, max(0, usedPct)) / 100)
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(white: 1, alpha: 0.12).cgColor
+        layer?.cornerRadius = 2.5
+        fill.anchorPoint = CGPoint(x: 0, y: 0.5)
+        fill.backgroundColor = Self.color(for: usedPct).cgColor
+        fill.cornerRadius = 2.5
+        layer?.addSublayer(fill)
+    }
     required init?(coder: NSCoder) { fatalError() }
-    override func draw(_ dirtyRect: NSRect) {
-        let bg = NSBezierPath(roundedRect: bounds, xRadius: 2.5, yRadius: 2.5)
-        NSColor(white: 1, alpha: 0.12).setFill(); bg.fill()
-        let w = bounds.width * CGFloat(used / 100.0)
-        guard w > 0 else { return }
-        let fg = NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: w, height: bounds.height),
-                              xRadius: 2.5, yRadius: 2.5)
-        ProgressBar.color(for: used).setFill(); fg.fill()
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fill.position = CGPoint(x: bounds.minX, y: bounds.midY)
+        fill.bounds = CGRect(x: 0, y: 0, width: bounds.width * fraction, height: bounds.height)
+        CATransaction.commit()
+    }
+
+    // 模型层始终是实际用量，只有入场时展示层从零增长。延迟期间也保持零宽。
+    func animateFill(at time: CFTimeInterval) {
+        guard fill.bounds.width > 0 else { return }
+        let animation = CABasicAnimation(keyPath: "bounds.size.width")
+        animation.fromValue = 0
+        animation.toValue = fill.bounds.width
+        animation.beginTime = fill.convertTime(time, from: nil)
+        animation.fillMode = .backwards
+        animation.duration = 0.60
+        animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.68, 0.28, 1)
+        fill.add(animation, forKey: "fillWidth")
+    }
+
+    func finishFill() {
+        fill.removeAnimation(forKey: "fillWidth")
     }
 }
 
 // 可点击卡片
 final class ClickableCard: NSView {
+    private(set) var progressBars: [ProgressBar] = []
+
+    func makeProgressBar(usedPct: Double) -> ProgressBar {
+        let bar = ProgressBar(usedPct: usedPct)
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        bar.widthAnchor.constraint(equalToConstant: 276).isActive = true
+        bar.heightAnchor.constraint(equalToConstant: 5).isActive = true
+        progressBars.append(bar)
+        return bar
+    }
+
+    func finishProgress() {
+        for bar in progressBars { bar.finishFill() }
+    }
+
     private let url: String
     private let action: (String) -> Void
     init(url: String, action: @escaping (String) -> Void) {
