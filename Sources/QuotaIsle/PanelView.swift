@@ -74,7 +74,7 @@ final class PanelView: NSView {
         let start = visible?.frame ?? initialFrame ?? (opening ? compact : bounds)
         let end = opening ? bounds : compact
         let radius = visible?.cornerRadius ?? min(start.height / 2, panelRadius)
-        let duration = opening ? (interrupted ? 0.24 : 0.46) : 0.22
+        let duration = opening ? (interrupted ? 0.24 : 0.46) : 0.45
         let fromLight = rim?.presentation()?.opacity ?? 0
         let locations = rim?.presentation()?.locations
         let contentOpacity = stack.layer?.presentation()?.opacity ?? (opening ? 0 : 1)

@@ -125,7 +125,9 @@ enum PanelMotionTests {
                 checkSettled([CGFloat(pct), 62, 74, 29, 51, 18])
             }
             play(false)
-            wait(0.32)
+            precondition(panel.layer?.mask?.animation(forKey: "bounds.size.height")?.duration == 0.45)
+            precondition(stack.layer?.animation(forKey: "contentFade")?.duration == 0.45)
+            wait(0.55)
             precondition(completed == 2 && !window.isVisible && !panel.isTransitioning)
 
             play(true)
